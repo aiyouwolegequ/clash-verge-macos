@@ -1,136 +1,108 @@
+use crate::{
+    config::Config,
+    core::{CoreManager, handle::Handle, manager::RunningMode},
+    utils::dirs,
+};
+use anyhow::{Context as _, Result, ensure};
 use clash_verge_logging::{Type, logging};
-use std::path::{Path, PathBuf};
+use serde_yaml_ng::{Mapping, Value};
+use std::{process::Stdio, time::Duration};
+use tauri_plugin_clash_verge_sysinfo::libc;
+use tokio::{process::Command, sync::Mutex, time::timeout};
 
-const DNS_STATE_FILE: &str = ".original_dns.txt";
+const PLACEHOLDER_DNS: &str = "114.114.114.114";
+static DNS_LOCK: Mutex<()> = Mutex::const_new(());
 
-fn dns_state_dir() -> anyhow::Result<PathBuf> {
-    let dir = crate::utils::dirs::app_home_dir()?;
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
+fn needs_public_dns(config: &Mapping) -> bool {
+    let Some(dns) = config.get("dns").and_then(Value::as_mapping) else {
+        return false;
+    };
+    config
+        .get("tun")
+        .and_then(Value::as_mapping)
+        .and_then(|tun| tun.get("enable"))
+        .and_then(Value::as_bool)
+        == Some(true)
+        && dns.get("enable").and_then(Value::as_bool) == Some(true)
+        && dns.get("enhanced-mode").and_then(Value::as_str) == Some("fake-ip")
 }
 
-fn restore_dns_state_dir(resource_dir: &Path, state_dir: PathBuf) -> PathBuf {
-    if resource_dir.join(DNS_STATE_FILE).exists() {
-        resource_dir.to_path_buf()
+pub async fn sync_public_dns() {
+    let _guard = DNS_LOCK.lock().await;
+    if Handle::global().is_exiting() {
+        return;
+    }
+
+    let runtime = Config::runtime().await.latest_arc();
+    let running = !matches!(*CoreManager::global().get_running_mode(), RunningMode::NotRunning);
+    let script = if running && runtime.config.as_ref().is_some_and(needs_public_dns) {
+        "set_dns.sh"
     } else {
-        state_dir
+        "unset_dns.sh"
+    };
+    if let Err(error) = run_dns_script(script).await {
+        logging!(warn, Type::Config, "Failed to synchronize system DNS: {error:#}");
     }
 }
 
-pub async fn set_public_dns(dns_server: String) {
-    use crate::{core::handle, utils::dirs};
-    use tauri_plugin_shell::ShellExt as _;
-    let app_handle = handle::Handle::app_handle();
-
-    logging!(info, Type::Config, "try to set system dns");
-    let resource_dir = match dirs::app_resources_dir() {
-        Ok(dir) => dir,
-        Err(e) => {
-            logging!(error, Type::Config, "Failed to get resource directory: {}", e);
-            return;
-        }
-    };
-    let script = resource_dir.join("set_dns.sh");
-    if !script.exists() {
-        logging!(error, Type::Config, "set_dns.sh not found");
-        return;
-    }
-    let script = script.to_string_lossy().into_owned();
-    let state_dir = match dns_state_dir() {
-        Ok(dir) => dir,
-        Err(e) => {
-            logging!(error, Type::Config, "Failed to get DNS state directory: {}", e);
-            return;
-        }
-    };
-    match app_handle
-        .shell()
-        .command("bash")
-        .args([script, dns_server])
-        .current_dir(state_dir)
-        .status()
-        .await
-    {
-        Ok(status) => {
-            if status.success() {
-                logging!(info, Type::Config, "set system dns successfully");
-            } else {
-                let code = status.code().unwrap_or(-1);
-                logging!(error, Type::Config, "set system dns failed: {code}");
-            }
-        }
-        Err(err) => {
-            logging!(error, Type::Config, "set system dns failed: {err}");
-        }
-    }
+pub async fn restore_public_dns() -> Result<()> {
+    let _guard = DNS_LOCK.lock().await;
+    run_dns_script("unset_dns.sh").await
 }
 
-#[cfg(target_os = "macos")]
-pub async fn restore_public_dns() {
-    use crate::{core::handle, utils::dirs};
-    use tauri_plugin_shell::ShellExt as _;
-    let app_handle = handle::Handle::app_handle();
-    logging!(info, Type::Config, "try to unset system dns");
-    let resource_dir = match dirs::app_resources_dir() {
-        Ok(dir) => dir,
-        Err(e) => {
-            logging!(error, Type::Config, "Failed to get resource directory: {}", e);
-            return;
-        }
-    };
-    let script = resource_dir.join("unset_dns.sh");
-    if !script.exists() {
-        logging!(error, Type::Config, "unset_dns.sh not found");
-        return;
-    }
-    let script = script.to_string_lossy().into_owned();
-    let state_dir = match dns_state_dir() {
-        Ok(dir) => dir,
-        Err(e) => {
-            logging!(error, Type::Config, "Failed to get DNS state directory: {}", e);
-            return;
-        }
-    };
-    let state_dir = restore_dns_state_dir(&resource_dir, state_dir);
-    match app_handle
-        .shell()
-        .command("bash")
-        .args([script])
+async fn run_dns_script(name: &str) -> Result<()> {
+    let resources = dirs::app_resources_dir()?;
+    let state_dir = dirs::app_home_dir()?;
+    tokio::fs::create_dir_all(&state_dir).await?;
+    let child = Command::new("/bin/bash")
+        .arg(resources.join(name))
+        .arg(PLACEHOLDER_DNS)
+        .arg(resources.join(".original_dns.txt"))
         .current_dir(state_dir)
-        .status()
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .process_group(0)
+        .spawn()
+        .with_context(|| format!("could not start {name}"))?;
+    let group = libc::pid_t::try_from(child.id().context("DNS script has no process ID")?)?;
+    // Kill networksetup along with the script on timeout so it cannot write after the lock is released.
+    let group = scopeguard::guard(group, |group| {
+        // The child was spawned in its own process group.
+        unsafe { libc::killpg(group, libc::SIGKILL) };
+    });
+    let output = timeout(Duration::from_secs(5), child.wait_with_output())
         .await
-    {
-        Ok(status) => {
-            if status.success() {
-                logging!(info, Type::Config, "unset system dns successfully");
-            } else {
-                let code = status.code().unwrap_or(-1);
-                logging!(error, Type::Config, "unset system dns failed: {code}");
-            }
-        }
-        Err(err) => {
-            logging!(error, Type::Config, "unset system dns failed: {err}");
-        }
-    }
+        .with_context(|| format!("{name} timed out"))??;
+    scopeguard::ScopeGuard::into_inner(group);
+
+    ensure!(
+        output.status.success(),
+        "{name} failed ({}): {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::restore_dns_state_dir;
+    use super::needs_public_dns;
 
     #[test]
     #[allow(clippy::expect_used)]
-    fn restore_dns_state_dir_defaults_to_app_data_but_honors_legacy_file() {
-        let root = std::env::temp_dir().join(format!("clash-verge-dns-{}", nanoid::nanoid!()));
-        let resource_dir = root.join("resources");
-        let state_dir = root.join("app-data");
-        std::fs::create_dir_all(&resource_dir).expect("create test resource directory");
-
-        assert_eq!(restore_dns_state_dir(&resource_dir, state_dir.clone()), state_dir);
-
-        std::fs::write(resource_dir.join(".original_dns.txt"), "empty").expect("create legacy DNS state");
-        assert_eq!(restore_dns_state_dir(&resource_dir, state_dir), resource_dir);
-
-        std::fs::remove_dir_all(root).expect("remove test directory");
+    fn public_dns_requires_an_enabled_tun_and_fake_ip_resolver() {
+        for (tun, dns, mode, expected) in [
+            (true, true, "fake-ip", true),
+            (false, true, "fake-ip", false),
+            (true, false, "fake-ip", false),
+            (true, true, "redir-host", false),
+        ] {
+            let config = serde_yaml_ng::from_str(&format!(
+                "tun: {{ enable: {tun} }}\ndns: {{ enable: {dns}, enhanced-mode: {mode} }}"
+            ))
+            .expect("parse runtime configuration");
+            assert_eq!(needs_public_dns(&config), expected);
+        }
     }
 }

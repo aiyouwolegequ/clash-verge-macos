@@ -609,6 +609,11 @@ const resolveUnSetDnsScript = () =>
     file: 'unset_dns.sh',
     localPath: path.join(cwd, 'scripts/unset_dns.sh'),
   })
+const resolveDnsCommonScript = () =>
+  resolveResource({
+    file: 'dns_common.sh',
+    localPath: path.join(cwd, 'scripts/dns_common.sh'),
+  })
 
 // =======================
 // Tasks
@@ -656,6 +661,12 @@ const tasks = [
   {
     name: 'unset_dns_script',
     func: resolveUnSetDnsScript,
+    retry: 5,
+    macosOnly: true,
+  },
+  {
+    name: 'dns_common_script',
+    func: resolveDnsCommonScript,
     retry: 5,
     macosOnly: true,
   },

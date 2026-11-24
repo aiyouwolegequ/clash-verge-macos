@@ -86,7 +86,7 @@ pub async fn resolve_reset_async() -> Result<(), anyhow::Error> {
     CoreManager::global().stop_core().await?;
 
     use dns::restore_public_dns;
-    restore_public_dns().await;
+    restore_public_dns().await?;
 
     Ok(())
 }

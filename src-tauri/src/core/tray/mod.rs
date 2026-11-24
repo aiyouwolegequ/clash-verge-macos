@@ -554,50 +554,35 @@ async fn create_tray_menu(
 ) -> Result<tauri::menu::Menu<Wry>> {
     let current_proxy_mode = mode.unwrap_or("");
 
-    // TODO: should update tray menu again when it was timeout error
-    let proxy_nodes_data = tokio::time::timeout(
-        Duration::from_millis(1000),
-        handle::Handle::mihomo().await.get_proxies(),
-    )
-    .await
-    .map_or(None, |res| res.ok());
+    let mut verge_settings = Config::verge().await.latest_arc();
+    let (proxy_nodes_data, proxy_group_order_map) =
+        if verge_settings.tray_proxy_groups_display_mode.as_deref() == Some("disable") {
+            (None, None)
+        } else {
+            // TODO: should update tray menu again when it was timeout error
+            let proxy_nodes_data = tokio::time::timeout(Duration::from_millis(1000), async {
+                handle::Handle::mihomo().await.get_proxies().await
+            })
+            .await
+            .ok()
+            .and_then(Result::ok);
 
-    let runtime_proxy_groups_order = cmd::get_runtime_config()
-        .await
-        .map_err(|e| {
-            logging!(
-                error,
-                Type::Cmd,
-                "Failed to fetch runtime proxy groups for tray menu: {e}"
-            );
-        })
-        .ok()
-        .flatten()
-        .map(|config| {
-            config
-                .get("proxy-groups")
-                .and_then(|groups| groups.as_sequence())
-                .map(|groups| {
-                    groups
-                        .iter()
-                        .filter_map(|group| group.get("name"))
-                        .filter_map(|name| name.as_str())
-                        .map(|name| name.into())
-                        .collect::<Vec<String>>()
-                })
-                .unwrap_or_default()
-        });
+            let runtime = Config::runtime().await.latest_arc();
+            let proxy_group_order_map = runtime.config.as_ref().map(|config| {
+                config
+                    .get("proxy-groups")
+                    .and_then(|groups| groups.as_sequence())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|group| group.get("name")?.as_str())
+                    .enumerate()
+                    .map(|(index, name)| (String::from(name), index))
+                    .collect::<HashMap<_, _>>()
+            });
+            verge_settings = Config::verge().await.latest_arc();
+            (proxy_nodes_data, proxy_group_order_map)
+        };
 
-    let proxy_group_order_map: Option<HashMap<smartstring::SmartString<smartstring::LazyCompact>, usize>> =
-        runtime_proxy_groups_order.as_ref().map(|group_names| {
-            group_names
-                .iter()
-                .enumerate()
-                .map(|(index, name)| (name.clone(), index))
-                .collect::<HashMap<String, usize>>()
-        });
-
-    let verge_settings = Config::verge().await.latest_arc();
     let tray_proxy_groups_display_mode = verge_settings
         .tray_proxy_groups_display_mode
         .as_deref()
@@ -683,12 +668,21 @@ async fn create_tray_menu(
         &profile_menu_items_refs,
     )?;
 
-    let proxy_sub_menus =
-        create_subcreate_proxy_menu_item(app_handle, current_proxy_mode, proxy_group_order_map, proxy_nodes_data);
-
     let (proxies_menu, inline_proxy_items) = match tray_proxy_groups_display_mode {
-        "default" => create_proxy_menu_item(app_handle, false, proxy_sub_menus, &texts.proxies)?,
-        "inline" => create_proxy_menu_item(app_handle, true, proxy_sub_menus, &texts.proxies)?,
+        "default" | "inline" => {
+            let proxy_sub_menus = create_subcreate_proxy_menu_item(
+                app_handle,
+                current_proxy_mode,
+                proxy_group_order_map,
+                proxy_nodes_data,
+            );
+            create_proxy_menu_item(
+                app_handle,
+                tray_proxy_groups_display_mode == "inline",
+                proxy_sub_menus,
+                &texts.proxies,
+            )?
+        }
         _ => (None, Vec::new()),
     };
 

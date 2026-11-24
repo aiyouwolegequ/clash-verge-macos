@@ -117,18 +117,13 @@ pub async fn clean_async() -> bool {
 
     // DNS恢复
     let dns_task = tokio::task::spawn(async {
-        match timeout(
-            Duration::from_millis(1000),
-            crate::utils::resolve::dns::restore_public_dns(),
-        )
-        .await
-        {
+        match crate::utils::resolve::dns::restore_public_dns().await {
             Ok(_) => {
                 logging!(info, Type::Window, "DNS设置已恢复");
                 true
             }
-            Err(_) => {
-                logging!(warn, Type::Window, "Warning: 恢复DNS设置超时");
+            Err(error) => {
+                logging!(warn, Type::Window, "恢复 DNS 设置失败: {error:#}");
                 false
             }
         }

@@ -675,6 +675,12 @@ export const RulesEditorViewer = (props: Props) => {
                   ruleType.name !== 'SUB-RULE' && (
                     <TextField
                       autoComplete="new-password"
+                      slotProps={{
+                        htmlInput: {
+                          autoCapitalize: 'off',
+                          autoCorrect: 'off',
+                        },
+                      }}
                       size="small"
                       sx={{ minWidth: '240px' }}
                       value={ruleContent}

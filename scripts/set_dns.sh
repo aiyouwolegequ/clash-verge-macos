@@ -37,31 +37,24 @@ function is_valid_ip() {
 [ $# -lt 1 ] && echo "Usage: $0 <IP address>" && exit 1
 ! is_valid_ip "$1" && echo "$1 is not a valid IP address." && exit 1
 
-# 获取网络接口和硬件端口
-nic=$(route -n get default | grep "interface" | awk '{print $2}')
-# 从网络服务列表中获取硬件端口
-hardware_port=$(networksetup -listnetworkserviceorder | awk -v dev="$nic" '
-    /^\([0-9]+\) /{port=$0; sub(/^\([0-9]+\) /, "", port)} 
-    /\(Hardware Port:/{interface=$NF;sub(/\)/, "", interface); if (interface == dev) {print port; exit}}
-')
+source "$(dirname "$0")/dns_common.sh" || exit 1
 
-# 获取当前DNS设置
-original_dns=$(networksetup -getdnsservers "$hardware_port")
+service_id=$(primary_service) || { echo "No primary network service." >&2; exit 1; }
+service_name=$(sc_value "Setup:/Network/Service/$service_id" UserDefinedName) || exit 1
+[ -n "$service_name" ] || { echo "Cannot resolve the primary network service." >&2; exit 1; }
+original_dns=$(dns_of "$service_name") || { echo "Cannot read DNS for $service_name." >&2; exit 1; }
 
-# 检查当前DNS设置是否有效
-is_valid_dns=false
-for ip in $original_dns; do
-    ip=$(echo "$ip" | tr -d '[:space:]')
-    if [ -n "$ip" ] && (is_valid_ipv4 "$ip" || is_valid_ipv6 "$ip"); then
-        is_valid_dns=true
-        break
+# Reapplying the placeholder must preserve the original backup.
+if [ "$original_dns" = "$1" ]; then
+    if [ ! -f ".original_dns/$service_id" ]; then
+        migrate_legacy_dns "$service_id" "${2:-}" || exit 1
     fi
-done
-
-# 更新DNS设置
-if [ "$is_valid_dns" = false ]; then
-    echo "empty" >.original_dns.txt
-else
-    echo "$original_dns" >.original_dns.txt
+    exit 0
 fi
-networksetup -setdnsservers "$hardware_port" "$1"
+
+mkdir -p .original_dns || exit 1
+printf '%s\n' "$original_dns" >".original_dns/.$service_id" &&
+    mv ".original_dns/.$service_id" ".original_dns/$service_id" || exit 1
+networksetup -setdnsservers "$service_name" "$1"
+[ "$(dns_of "$service_name")" = "$1" ] ||
+    { echo "Failed to set DNS for $service_name." >&2; exit 1; }

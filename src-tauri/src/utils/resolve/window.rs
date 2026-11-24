@@ -19,6 +19,15 @@ const MINIMAL_HEIGHT: f64 = 520.0;
 
 const DEFAULT_DECORATIONS: bool = true;
 
+fn restore_default_size_if_needed(window: &WebviewWindow) -> tauri::Result<()> {
+    let size = window.inner_size()?.to_logical::<f64>(window.scale_factor()?);
+    if size.width < MINIMAL_WIDTH || size.height < MINIMAL_HEIGHT {
+        window.set_size(tauri::LogicalSize::new(DEFAULT_WIDTH, DEFAULT_HEIGHT))?;
+        window.center()?;
+    }
+    Ok(())
+}
+
 /// 构建新的 WebView 窗口
 pub async fn build_new_window() -> Result<WebviewWindow, String> {
     let app_handle = handle::Handle::app_handle();
@@ -75,6 +84,7 @@ pub async fn build_new_window() -> Result<WebviewWindow, String> {
     match builder.build() {
         Ok(window) => {
             logging_error!(Type::Window, window.set_background_color(Some(background_color)));
+            logging_error!(Type::Window, restore_default_size_if_needed(&window));
             Ok(window)
         }
         Err(e) => Err(e.to_string()),

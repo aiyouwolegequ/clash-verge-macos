@@ -5,6 +5,7 @@ use crate::core::handle::Handle;
 use crate::core::manager::CLASH_LOGGER;
 use crate::core::service;
 use crate::core::service::{SERVICE_MANAGER, ServiceStatus};
+use crate::utils::resolve::dns::sync_public_dns;
 use anyhow::Result;
 use clash_verge_logging::{Type, logging};
 use scopeguard::defer;
@@ -30,7 +31,11 @@ const fn can_fallback_to_sidecar(needs_tun: bool, is_admin: bool) -> bool {
 impl CoreManager {
     pub async fn start_core(&self) -> Result<()> {
         let _operation = self.operation_lock.lock().await;
-        self.start_core_unlocked().await
+        let result = self.start_core_unlocked().await;
+        if result.is_ok() || matches!(*self.get_running_mode(), RunningMode::NotRunning) {
+            sync_public_dns().await;
+        }
+        result
     }
 
     pub(super) async fn start_core_unlocked(&self) -> Result<()> {
@@ -69,7 +74,9 @@ impl CoreManager {
 
     pub async fn stop_core(&self) -> Result<()> {
         let _operation = self.operation_lock.lock().await;
-        self.stop_core_unlocked().await
+        self.stop_core_unlocked().await?;
+        sync_public_dns().await;
+        Ok(())
     }
 
     pub(super) async fn stop_core_unlocked(&self) -> Result<()> {
@@ -87,7 +94,11 @@ impl CoreManager {
 
     pub async fn restart_core(&self) -> Result<()> {
         let _operation = self.operation_lock.lock().await;
-        self.restart_core_unlocked().await
+        let result = self.restart_core_unlocked().await;
+        if result.is_ok() || matches!(*self.get_running_mode(), RunningMode::NotRunning) {
+            sync_public_dns().await;
+        }
+        result
     }
 
     pub(super) async fn restart_core_unlocked(&self) -> Result<()> {

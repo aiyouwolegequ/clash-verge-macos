@@ -7,7 +7,7 @@ use crate::{
         service::{self, StageRequest},
         validate::{CoreConfigValidator, ValidationOutcome, ValidationSkipReason},
     },
-    utils::{dirs, help},
+    utils::{dirs, help, resolve::dns::sync_public_dns},
 };
 use anyhow::{Result, anyhow};
 use clash_verge_logging::{Type, logging};
@@ -203,6 +203,7 @@ impl CoreManager {
             match self.reload_config(path_str).await {
                 Ok(_) => {
                     Config::runtime().await.apply();
+                    sync_public_dns().await;
                     logging!(info, Type::Core, "Configuration hot-reloaded successfully");
                     if has_backup {
                         let _ = tokio::fs::remove_file(&backup_path).await;
@@ -228,6 +229,7 @@ impl CoreManager {
                 match self.restart_core_unlocked().await {
                     Ok(_) => {
                         Config::runtime().await.apply();
+                        sync_public_dns().await;
                         logging!(info, Type::Core, "Configuration applied after core restart");
                         if has_backup {
                             let _ = tokio::fs::remove_file(&backup_path).await;
@@ -243,6 +245,9 @@ impl CoreManager {
                             let _ = tokio::fs::remove_file(&backup_path).await;
                         }
                         Config::runtime().await.discard();
+                        if matches!(*self.get_running_mode(), RunningMode::NotRunning) {
+                            sync_public_dns().await;
+                        }
                         Err(anyhow!("Failed to apply config: {restart_err}"))
                     }
                 }
