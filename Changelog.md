@@ -25,6 +25,11 @@
 - 文件大小为 73,875,920 bytes。SHA256 为 `096556f50b82bd888a18879aa3d9be7b0fdb485cc316c5412b1169e47dc08b9b`。
 - DMG 内应用使用 ad-hoc 签名。Apple 公证状态为未公证。
 
+### 📦 GitHub 发布产物
+
+- [Release Build](https://github.com/aiyouwolegequ/clash-verge-macos/actions/runs/46263553601) 已完成构建、上传和构建来源证明。公开 DMG 已重新下载并通过 SHA256、镜像完整性、应用与 Service Helper 签名和 ARM64 架构校验。
+- 公开文件大小为 73,938,808 bytes。SHA256 为 `e197cbef8e61deb7986df92c99f75657497c670e2aa057c70ba272acec1fcc11`。仓库构建目录和「下载」目录均已同步为该版本。[下载 DMG](https://github.com/aiyouwolegequ/clash-verge-macos/releases/download/v2.9.6/Clash_Verge_2.9.6_aarch64.dmg)
+
 ---
 
 ## v2.9.5
