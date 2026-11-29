@@ -1,3 +1,32 @@
+## v2.9.6
+
+### 🐞 修复问题
+
+- **macOS TUN DNS**。内核应用配置后同步系统 DNS，按网络服务备份原有设置。关闭 TUN 或退出时恢复 DNS，恢复失败时保留备份供重试。可识别的旧版备份会迁移至应用数据目录。
+- **菜单栏**。速率文字跟随各显示器的菜单栏配色。隐藏代理组菜单后，跳过对应的 Mihomo 查询。
+- **主窗口**。恢复窗口时按逻辑像素判断尺寸，异常缩小的窗口会恢复默认大小。
+- **规则编辑**。规则内容输入框关闭自动大写和自动纠正，保留原始输入。
+
+### 🚀 更新
+
+- **发布资源**。Stable Mihomo 为 `v1.19.30`，Alpha Mihomo 为 `alpha-5807ee0`，clash-verge-service 为 `v2.6.1`。GeoData 采用 2026 年 11 月 29 日发布的数据。
+- `pnpm prebuild --force` 下载 Alpha 时连接中断。随后分别获取官方资源，六项资源的 SHA256 均与 GitHub Release 记录一致，使用这些文件运行 `pnpm prebuild` 成功。
+
+### ✅ 验证
+
+- 通过 `cargo fmt --check`、`cargo check`、`cargo test -p clash-verge --lib`、`cargo test -p tauri-plugin-mihomo models::tests` 和 `cargo test -p tauri-plugin-mihomo export_bindings`。
+- 通过 `pnpm typecheck`、`pnpm lint` 和 `pnpm format:check`。
+- 通过 `cargo clippy --all-targets --all-features -- -D warnings`。
+- 通过 `pnpm build`。本地 DMG 完成 `hdiutil verify`、应用和三个 Service Helper 的严格签名校验。主程序、两个内核和三个 Service Helper 均为 ARM64，镜像内 DNS 脚本与仓库源码一致。
+
+### 📦 本地打包记录
+
+- 产物路径 `target/aarch64-apple-darwin/release/bundle/dmg/Clash_Verge_2.9.6_aarch64.dmg`。已复制至 `/Users/felix/Downloads/Clash_Verge_2.9.6_aarch64.dmg`。
+- 文件大小为 73,875,920 bytes。SHA256 为 `096556f50b82bd888a18879aa3d9be7b0fdb485cc316c5412b1169e47dc08b9b`。
+- DMG 内应用使用 ad-hoc 签名。Apple 公证状态为未公证。
+
+---
+
 ## v2.9.5
 
 > [!IMPORTANT]
