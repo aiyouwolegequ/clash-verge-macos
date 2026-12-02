@@ -79,7 +79,7 @@ macro_rules! logging_error {
 
     // Handle formatted message: always print to stdout and log as error
     ($type:expr, $fmt:literal $(, $arg:expr)*) => {
-        log::error!(target: "app", "[{}] {}", $type, format_args!($fmt $(, $arg)*));
+        log::error!(target: "app", "[{}] {}", $type, format_args!($fmt $(, $arg)*))
     };
 }
 
