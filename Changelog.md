@@ -1,3 +1,37 @@
+## v2.10.0
+
+### 新功能
+
+- **直连 DNS**。在「macOS 直连应用」填写完整域名和 DNS 服务器 IP，即可为这些域名指定直连 DNS 并返回真实 IP。域名规则对所有 App 生效。
+- **直连应用**。按实际安装路径识别主程序、包内 Helper 和 XPC 服务，避免同名进程误直连。启用直连应用的 DNS 选项后，所选 App 和其他命中 `DIRECT` 的连接共享指定的直连解析器。
+
+### 修复
+
+- **TUN 和服务模式**。主网络切换后重新应用 DNS 和系统代理，TUN 默认 MTU 与设置一致。兼容的 Service 优先在私有运行目录中暂存并热重载配置。TUN 变更仍通过启动就绪检查。
+- **规则和延迟测试**。切换模式失败时显示错误，按配置在切换后关闭连接。保留 `PASS-RULE` 策略。进入链式代理页后可手动发起整组测速，延迟排序每轮只读一次节点结果。
+- **订阅和 GeoData**。订阅更新可切换下载路径并保留原代理偏好，批量更新只重载一次当前订阅。服务模式下载后的 GeoData 经认证 IPC 同步到应用目录，供规则校验使用。
+- **内核升级**。校验官方 Mihomo 下载包的 SHA256 和可执行版本，通过后原子替换。升级失败时尝试恢复旧内核。
+
+### 构建资源
+
+- `pnpm prebuild --force` 已完成。Stable Mihomo 为 `v1.19.30`，Alpha Mihomo 为 `alpha-8800161`，Service IPC 为 `v2.7.7`。
+- `Country.mmdb`、`geoip.dat` 和 `geosite.dat` 来自 2026 年 12 月 6 日的上游发布，三个文件的 SHA256 均与上游发布元数据一致。 [GeoData 来源](https://github.com/MetaCubeX/meta-rules-dat/releases/tag/latest)
+- 网络稳定性修复参考 Clash Verge Rev v2.5.10 和后续 macOS 网络修复。 [上游 v2.5.10](https://github.com/clash-verge-rev/clash-verge-rev/releases/tag/v2.5.10)
+
+### 验证
+
+- 通过 `cargo fmt --check`、`cargo check`、`cargo test -p clash-verge --lib`（82 项）、`cargo test -p tauri-plugin-mihomo models::tests`（2 项）和 `cargo test -p tauri-plugin-mihomo export_bindings`（40 项）。
+- 通过 `pnpm typecheck`、`pnpm lint`、`pnpm format:check` 和 `cargo clippy --all-targets --all-features -- -D warnings`。
+- 隔离运行 Mihomo 验证了指定域名走直连 DNS、其他域名继续返回 Fake-IP，以及 `DIRECT` 出口使用指定 DNS。真机 TUN 和服务模式的进程识别待联测。
+- 通过 `pnpm prebuild`、`pnpm build` 和 `hdiutil verify`。应用及六个 ARM64 可执行文件通过严格签名校验，镜像内 DNS 脚本与源码一致。
+
+### 本地打包记录
+
+- 安装包 `target/aarch64-apple-darwin/release/bundle/dmg/Clash_Verge_2.10.0_aarch64.dmg`（74,579,146 bytes）。
+- SHA256 为 `5acdd8a3629ecb732ba790749563dafb918c017b7ac58fd74c53ce7ee78dd922`。应用及附带程序采用 ad-hoc 签名，Apple 公证状态为未公证。
+
+---
+
 ## v2.9.6
 
 ### 🐞 修复问题
