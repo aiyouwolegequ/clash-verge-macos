@@ -1,3 +1,30 @@
+## v2.10.1
+
+### 改进
+
+- **macOS 直连应用**。弹窗随窗口扩大，应用列表显示更多行，「直连 DNS 设置」默认收起。首次配置时默认全选，刷新后自动勾选新发现的应用，保留已保存的选择和手动取消项。点击「确定」后应用改动。
+- **直连 DNS**。默认服务器为 `223.5.5.5` 和 `114.114.114.114`，支持填写多个地址，兼容已有的单地址配置。直连出口 DNS 默认勾选，保留已保存的设置，并在 Mihomo DNS 启用时生效。
+- **Mihomo**。默认稳定内核从 `v1.19.30` 更新到 `v1.19.34`。[官方发布](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.34)
+
+### 构建资源
+
+- `pnpm prebuild --force` 已完成。Stable Mihomo 为 `v1.19.34`，Alpha Mihomo 为 `alpha-8800161`，Service IPC 为 `v2.7.7`。
+- `Country.mmdb`、`geoip.dat` 和 `geosite.dat` 来自 2026 年 12 月 7 日的上游发布，三个文件的 SHA256 均与上游记录一致。[GeoData 来源](https://github.com/MetaCubeX/meta-rules-dat/releases/tag/latest)
+
+### 验证
+
+- 通过 `cargo fmt --check`、`cargo check`、`cargo test -p clash-verge --lib`（84 项）、`cargo test -p tauri-plugin-mihomo models::tests`（2 项）和 `cargo test -p tauri-plugin-mihomo export_bindings`（40 项）。
+- 通过 `cargo clippy --all-targets --all-features -- -D warnings`、`pnpm typecheck`、`pnpm lint` 和 `pnpm format:check`。
+- 在 Chrome 中验证默认勾选、刷新新增应用、保留旧配置和保存后再次打开。使用隔离的 Mihomo 环境验证双 DNS 列表、指定域名的真实 IP、其他域名的 Fake-IP 和 `DIRECT` 出口解析。
+
+### 本地打包记录
+
+- 通过 `pnpm prebuild`、`pnpm build` 和 `hdiutil verify`。应用及六个 ARM64 可执行文件通过严格签名校验，镜像内 DNS 脚本与源码一致。
+- 安装包 `target/aarch64-apple-darwin/release/bundle/dmg/Clash_Verge_2.10.1_aarch64.dmg`（78,180,778 bytes），SHA256 为 `82981373f61e4120a42c302236576dda68044c090388296a9830a9fb98b1a8ff`。
+- 应用及附带程序采用 ad-hoc 签名，Apple 公证状态为未公证。
+
+---
+
 ## v2.10.0
 
 ### 新功能
