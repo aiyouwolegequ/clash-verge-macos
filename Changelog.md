@@ -30,6 +30,11 @@
 - 安装包 `target/aarch64-apple-darwin/release/bundle/dmg/Clash_Verge_2.10.0_aarch64.dmg`（74,579,146 bytes）。
 - SHA256 为 `5acdd8a3629ecb732ba790749563dafb918c017b7ac58fd74c53ce7ee78dd922`。应用及附带程序采用 ad-hoc 签名，Apple 公证状态为未公证。
 
+### GitHub 发布产物
+
+- [Release Build](https://github.com/aiyouwolegequ/clash-verge-macos/actions/runs/47741337365) 完成构建、上传和构建来源证明。已重新下载公开 DMG 并验证 GitHub 资产哈希、构建来源、镜像完整性、应用及三个 Service Helper 的签名与 ARM64 架构。
+- 公开安装包为 74,643,913 bytes，SHA256 为 `8268a6f3a7b344547b87a510a212ea21bc33ca3e5b2a978586df9c3484b7a29f`。 [GitHub Release](https://github.com/aiyouwolegequ/clash-verge-macos/releases/tag/v2.10.0)
+
 ---
 
 ## v2.9.6
