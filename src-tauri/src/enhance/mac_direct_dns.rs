@@ -13,13 +13,21 @@ pub(super) fn apply_mac_direct_dns(
         return Ok(());
     }
 
-    let nameserver = parse_nameserver(preferences.nameserver.trim())?;
-    let direct_nameserver = Value::String(format!("udp://{nameserver}#DIRECT"));
+    let direct_nameservers = preferences
+        .nameserver
+        .split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | '，' | '、'))
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| parse_nameserver(entry).map(|address| Value::String(format!("udp://{address}#DIRECT"))))
+        .collect::<Result<Vec<_>>>()?;
+    ensure!(!direct_nameservers.is_empty(), "请填写直连 DNS 服务器 IP 地址");
     let dns = config
         .get_mut("dns")
         .and_then(Value::as_mapping_mut)
-        .filter(|dns| dns.get("enable").and_then(Value::as_bool) == Some(true))
-        .context("请先启用 Mihomo DNS，再配置直连 DNS")?;
+        .filter(|dns| dns.get("enable").and_then(Value::as_bool) == Some(true));
+    let Some(dns) = dns else {
+        ensure!(preferences.domains.is_empty(), "请先启用 Mihomo DNS，再配置直连 DNS");
+        return Ok(());
+    };
 
     if !preferences.domains.is_empty() {
         let mut domains = Vec::new();
@@ -33,8 +41,12 @@ pub(super) fn apply_mac_direct_dns(
         exclude_fake_ip(dns, &domains)?;
         let original_policy = dns.remove("nameserver-policy");
         let mut policy = Mapping::new();
+        let resolver = match direct_nameservers.as_slice() {
+            [nameserver] => nameserver.clone(),
+            _ => Value::Sequence(direct_nameservers.clone()),
+        };
         for domain in &domains {
-            policy.insert(domain.clone().into(), direct_nameserver.clone());
+            policy.insert(domain.clone().into(), resolver.clone());
         }
         if let Some(original_policy) = original_policy.filter(|value| !value.is_null()) {
             for (key, value) in original_policy.as_mapping().context("nameserver-policy 必须是映射")? {
@@ -58,7 +70,7 @@ pub(super) fn apply_mac_direct_dns(
     }
 
     if use_for_direct {
-        dns.insert("direct-nameserver".into(), vec![direct_nameserver].into());
+        dns.insert("direct-nameserver".into(), direct_nameservers.into());
         dns.insert("direct-nameserver-follow-policy".into(), false.into());
     }
     Ok(())
@@ -178,6 +190,46 @@ dns:
             Some("udp://[2001:db8::53]:5353#DIRECT")
         );
         assert_eq!(dns["direct-nameserver-follow-policy"].as_bool(), Some(false));
+        Ok(())
+    }
+
+    #[test]
+    fn configures_both_nameservers_for_domain_policy_and_direct_outbound() -> Result<()> {
+        let mut config = serde_yaml_ng::from_str::<Mapping>(CONFIG)?;
+        let mut preferences = preferences();
+        preferences.nameserver = "223.5.5.5, 114.114.114.114".into();
+        apply_mac_direct_dns(&mut config, &preferences, true)?;
+
+        let expected = Value::from(vec![
+            Value::from("udp://223.5.5.5:53#DIRECT"),
+            Value::from("udp://114.114.114.114:53#DIRECT"),
+        ]);
+        assert_eq!(config["dns"]["nameserver-policy"]["test.example"], expected);
+        assert_eq!(config["dns"]["direct-nameserver"], expected);
+
+        preferences.nameserver = "223.5.5.5, 114.114.114.114#PROXY".into();
+        let original = config.clone();
+        assert!(apply_mac_direct_dns(&mut config, &preferences, true).is_err());
+        assert_eq!(config, original);
+        Ok(())
+    }
+
+    #[test]
+    fn defers_direct_outbound_dns_until_dns_is_enabled() -> Result<()> {
+        let mut config = serde_yaml_ng::from_str::<Mapping>("dns: {enable: false}")?;
+        let mut preferences = preferences();
+        let original = config.clone();
+        assert!(apply_mac_direct_dns(&mut config, &preferences, true).is_err());
+        preferences.domains.clear();
+        apply_mac_direct_dns(&mut config, &preferences, true)?;
+        assert_eq!(config, original);
+
+        config["dns"]["enable"] = true.into();
+        apply_mac_direct_dns(&mut config, &preferences, true)?;
+        assert_eq!(
+            config["dns"]["direct-nameserver"][0].as_str(),
+            Some("udp://[2001:db8::53]:5353#DIRECT")
+        );
         Ok(())
     }
 

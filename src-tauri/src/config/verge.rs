@@ -87,6 +87,10 @@ pub struct IVerge {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mac_exclude_apps: Option<Vec<String>>,
 
+    /// Apps unchecked in the macOS direct-connect dialog.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mac_direct_unselected_apps: Option<Vec<String>>,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mac_direct_dns: Option<MacDirectDns>,
 
@@ -493,6 +497,7 @@ impl IVerge {
         patch!(enable_auto_launch);
         patch!(enable_silent_start);
         patch!(mac_exclude_apps);
+        patch!(mac_direct_unselected_apps);
         patch!(mac_direct_dns);
         patch!(enable_hover_jump_navigator);
         patch!(hover_jump_navigator_delay);

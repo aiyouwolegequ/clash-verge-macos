@@ -16,8 +16,10 @@ interface Props {
   cancelBtn?: ReactNode
   disableEnforceFocus?: boolean
   disableOk?: boolean
+  okDisabled?: boolean
   disableCancel?: boolean
   disableFooter?: boolean
+  paperSx?: SxProps<Theme>
   contentSx?: SxProps<Theme>
   children?: ReactNode
   loading?: boolean
@@ -38,9 +40,11 @@ export const BaseDialog: React.FC<Props> = ({
   okBtn,
   cancelBtn,
   disableEnforceFocus,
+  paperSx,
   contentSx,
   disableCancel,
   disableOk,
+  okDisabled,
   disableFooter,
   loading,
   onOk,
@@ -52,6 +56,7 @@ export const BaseDialog: React.FC<Props> = ({
       open={open}
       onClose={onClose}
       disableEnforceFocus={disableEnforceFocus}
+      slotProps={{ paper: { sx: paperSx } }}
     >
       <DialogTitle>{title}</DialogTitle>
 
@@ -65,7 +70,12 @@ export const BaseDialog: React.FC<Props> = ({
             </Button>
           )}
           {!disableOk && (
-            <Button loading={loading} variant="contained" onClick={onOk}>
+            <Button
+              disabled={okDisabled}
+              loading={loading}
+              variant="contained"
+              onClick={onOk}
+            >
               {okBtn}
             </Button>
           )}
