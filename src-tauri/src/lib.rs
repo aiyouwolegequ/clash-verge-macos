@@ -135,6 +135,8 @@ mod app_init {
             cmd::start_core,
             cmd::stop_core,
             cmd::restart_core,
+            cmd::upgrade_mihomo,
+            cmd::update_geo_data,
             cmd::get_running_mode,
             cmd::get_auto_launch_status,
             cmd::entry_lightweight_mode,
@@ -231,6 +233,15 @@ pub fn run() {
 
             if let Err(e) = app_init::setup_window_state(app) {
                 logging!(error, Type::Setup, "Failed to setup window state: {}", e);
+            }
+
+            match sysproxy::NetworkServiceMonitor::start(|| {
+                AsyncHandler::spawn(|| core::CoreManager::global().reapply_network_settings());
+            }) {
+                Ok(monitor) => {
+                    app.manage(parking_lot::Mutex::new(monitor));
+                }
+                Err(error) => logging!(warn, Type::Setup, "Could not watch macOS network changes: {error}"),
             }
 
             resolve::resolve_setup_async();

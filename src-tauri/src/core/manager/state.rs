@@ -168,34 +168,32 @@ impl CoreManager {
     pub(super) async fn start_core_by_sidecar(&self) -> Result<()> {
         logging!(info, Type::Core, "Starting core in sidecar mode");
 
-        // Kill any stale Mihomo processes to free ports 7897 and 53 before starting.
-        {
-            use std::process::Command;
-            let _ = Command::new("pkill").arg("-f").arg("verge-mihomo").output();
-            wait_for_core_api_unavailable().await?;
-        }
-
         update_mihomo_socket_path(IClashTemp::guard_external_controller_ipc()).await?;
+        wait_for_core_api_unavailable().await?;
 
         let config_file = Config::generate_file(crate::config::ConfigType::Run).await?;
         let app_handle = handle::Handle::app_handle();
         let clash_core = Config::verge().await.latest_arc().get_valid_clash_core();
         let config_dir = dirs::app_home_dir()?;
 
-        let previous_mask = unsafe { tauri_plugin_clash_verge_sysinfo::libc::umask(0o007) };
-        let (mut rx, child) = app_handle
-            .shell()
-            .sidecar(clash_core.as_str())?
-            .args([
-                "-d",
-                dirs::path_to_str(&config_dir)?,
-                "-f",
-                dirs::path_to_str(&config_file)?,
-                "-ext-ctl-unix",
-                &IClashTemp::guard_external_controller_ipc(),
-            ])
-            .spawn()?;
-        unsafe { tauri_plugin_clash_verge_sysinfo::libc::umask(previous_mask) };
+        let (mut rx, child) = {
+            let previous_mask = unsafe { tauri_plugin_clash_verge_sysinfo::libc::umask(0o007) };
+            scopeguard::defer! {
+                unsafe { tauri_plugin_clash_verge_sysinfo::libc::umask(previous_mask) };
+            }
+            app_handle
+                .shell()
+                .sidecar(clash_core.as_str())?
+                .args([
+                    "-d",
+                    dirs::path_to_str(&config_dir)?,
+                    "-f",
+                    dirs::path_to_str(&config_file)?,
+                    "-ext-ctl-unix",
+                    &IClashTemp::guard_external_controller_ipc(),
+                ])
+                .spawn()?
+        };
 
         let pid = child.pid();
         logging!(trace, Type::Core, "Sidecar started with PID: {}", pid);

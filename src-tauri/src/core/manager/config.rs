@@ -17,6 +17,64 @@ use std::{collections::HashSet, time::Instant};
 use tauri_plugin_mihomo::Error as MihomoError;
 
 impl CoreManager {
+    pub async fn set_proxy_mode(&self, mode: &str) -> Result<()> {
+        anyhow::ensure!(
+            matches!(mode, "rule" | "global" | "direct" | "script"),
+            "Invalid proxy mode: {mode}"
+        );
+        let _operation = self.operation_lock.lock().await;
+        let clash = Config::clash().await;
+        let previous = clash.data_arc();
+        let mut config = (*previous).clone();
+        let mut patch = serde_yaml_ng::Mapping::new();
+        patch.insert("mode".into(), mode.into());
+        config.patch_config(&patch);
+        config.save_config().await?;
+
+        let result = handle::Handle::mihomo()
+            .await
+            .patch_base_config(&serde_json::json!({ "mode": mode }))
+            .await;
+        if let Err(error) = result {
+            if let Err(restore_error) = previous.save_config().await {
+                logging!(
+                    error,
+                    Type::Config,
+                    "Failed to restore proxy mode on disk: {restore_error:#}"
+                );
+            }
+            return Err(error.into());
+        }
+        clash.edit_draft(|draft| draft.patch_config(&patch));
+        clash.apply();
+        Config::runtime().await.edit_draft(|runtime| {
+            if let Some(config) = runtime.config.as_mut() {
+                config.extend(patch);
+            }
+        });
+        Config::runtime().await.apply();
+
+        if Config::verge().await.data_arc().auto_close_connection.unwrap_or(false)
+            && let Err(error) = handle::Handle::mihomo().await.close_all_connections().await
+        {
+            logging!(
+                warn,
+                Type::Core,
+                "Failed to close connections after changing proxy mode: {error}"
+            );
+        }
+        Ok(())
+    }
+
+    pub async fn update_geo_data(&self) -> Result<()> {
+        let _operation = self.operation_lock.lock().await;
+        if matches!(*self.get_running_mode(), RunningMode::Service) {
+            service::require_runtime_geo_read()?;
+        }
+        handle::Handle::mihomo().await.update_geo().await?;
+        service::sync_runtime_geo_by_service().await
+    }
+
     pub async fn use_default_config(&self, error_key: &str, error_msg: &str) -> Result<()> {
         use crate::constants::files::RUNTIME_CONFIG;
 
@@ -138,67 +196,16 @@ impl CoreManager {
 
         let path_str = dirs::path_to_str(&run_path)?;
 
-        // Service IPC v2 can stage the complete runtime generation in place. macOS Mihomo
-        // rejects the staged config because the service runtime is outside its allowed home
-        // directory, so use the existing API reload/restart flow there instead.
-        if !cfg!(target_os = "macos")
-            && matches!(*self.get_running_mode(), RunningMode::Service)
-            && service::active_service_supports_runtime_staging()
-        {
-            match service::stage_runtime_by_service(&run_path).await {
-                Ok(StageRequest::Answered(StageRuntimeOutcome::Staged { config_path })) => {
-                    match self.reload_config(&config_path).await {
-                        Ok(()) => {
-                            Config::runtime().await.apply();
-                            logging!(info, Type::Core, "Configuration staged and hot-reloaded by service");
-                            if has_backup {
-                                let _ = tokio::fs::remove_file(&backup_path).await;
-                            }
-                            return Ok(ValidationOutcome::Valid);
-                        }
-                        Err(error) => logging!(
-                            warn,
-                            Type::Core,
-                            "Staged configuration reload failed: {error}; falling back to restart"
-                        ),
-                    }
-                }
-                Ok(StageRequest::Refused { code, message }) if StageRequest::is_about_the_bundle(code) => {
-                    if has_backup {
-                        let _ = tokio::fs::copy(&backup_path, &run_path).await;
-                        let _ = tokio::fs::remove_file(&backup_path).await;
-                    }
-                    Config::runtime().await.discard();
-                    return Err(anyhow!("Service refused the runtime bundle: {message}"));
-                }
-                Ok(StageRequest::Answered(StageRuntimeOutcome::RestartRequired { reason })) => logging!(
-                    info,
-                    Type::Core,
-                    "Service requested a core restart after staging: {reason:?}"
-                ),
-                Ok(StageRequest::Refused { code, message }) => logging!(
-                    warn,
-                    Type::Core,
-                    "Service refused runtime staging ({code}): {message}; falling back to restart"
-                ),
-                Err(error) => logging!(
-                    warn,
-                    Type::Core,
-                    "Runtime staging did not complete: {error:#}; falling back to restart"
-                ),
-            }
-        }
+        let service_running = matches!(*self.get_running_mode(), RunningMode::Service);
+        // TUN changes require startup readiness checks, even when hot reload is available.
+        let runtime = Config::runtime().await;
+        let previous = runtime.data_arc();
+        let next = runtime.latest_arc();
+        let previous_tun = previous.config.as_ref().and_then(|config| config.get("tun"));
+        let next_tun = next.config.as_ref().and_then(|config| config.get("tun"));
+        let tun_changed = previous_tun != next_tun;
 
-        // 3. A macOS Service keeps its runtime in a private directory. Mihomo therefore rejects
-        // an API reload pointing at the app-owned config path, so skip the known-failing request
-        // and proceed directly to validation plus a controlled Service restart.
-        if cfg!(target_os = "macos") && matches!(*self.get_running_mode(), RunningMode::Service) {
-            logging!(
-                info,
-                Type::Core,
-                "Skipping API config reload for macOS Service; validating before controlled restart"
-            );
-        } else {
+        if !service_running && !tun_changed {
             // Try to hot-reload config directly via REST API first (fast path).
             match self.reload_config(path_str).await {
                 Ok(_) => {
@@ -221,6 +228,53 @@ impl CoreManager {
         // 4. Run sidecar validator before applying the generated config with a restart.
         match CoreConfigValidator::global().validate_config_outcome().await {
             Ok(outcome) if outcome.is_valid() => {
+                // A compatible Service stages into its private runtime so Mihomo can reload in place.
+                if service_running && !tun_changed && service::active_service_supports_runtime_staging() {
+                    match service::stage_runtime_by_service(&run_path).await {
+                        Ok(StageRequest::Answered(StageRuntimeOutcome::Staged { config_path })) => {
+                            match self.reload_config(&config_path).await {
+                                Ok(()) => {
+                                    Config::runtime().await.apply();
+                                    sync_public_dns().await;
+                                    logging!(info, Type::Core, "Configuration staged and hot-reloaded by service");
+                                    if has_backup {
+                                        let _ = tokio::fs::remove_file(&backup_path).await;
+                                    }
+                                    return Ok(ValidationOutcome::Valid);
+                                }
+                                Err(error) => logging!(
+                                    warn,
+                                    Type::Core,
+                                    "Staged configuration reload failed: {error}; falling back to restart"
+                                ),
+                            }
+                        }
+                        Ok(StageRequest::Refused { code, message }) if StageRequest::is_about_the_bundle(code) => {
+                            if has_backup {
+                                let _ = tokio::fs::copy(&backup_path, &run_path).await;
+                                let _ = tokio::fs::remove_file(&backup_path).await;
+                            }
+                            Config::runtime().await.discard();
+                            return Err(anyhow!("Service refused the runtime bundle: {message}"));
+                        }
+                        Ok(StageRequest::Answered(StageRuntimeOutcome::RestartRequired { reason })) => logging!(
+                            info,
+                            Type::Core,
+                            "Service requested a core restart after staging: {reason:?}"
+                        ),
+                        Ok(StageRequest::Refused { code, message }) => logging!(
+                            warn,
+                            Type::Core,
+                            "Service refused runtime staging ({code}): {message}; falling back to restart"
+                        ),
+                        Err(error) => logging!(
+                            warn,
+                            Type::Core,
+                            "Runtime staging did not complete: {error:#}; falling back to restart"
+                        ),
+                    }
+                }
+
                 logging!(
                     info,
                     Type::Core,
@@ -245,9 +299,18 @@ impl CoreManager {
                             let _ = tokio::fs::remove_file(&backup_path).await;
                         }
                         Config::runtime().await.discard();
-                        if matches!(*self.get_running_mode(), RunningMode::NotRunning) {
-                            sync_public_dns().await;
+                        if has_backup
+                            && !service::has_active_service_session()
+                            && matches!(*self.get_running_mode(), RunningMode::NotRunning)
+                            && let Err(error) = self.start_core_unlocked().await
+                        {
+                            logging!(
+                                error,
+                                Type::Core,
+                                "Could not recover the previous configuration: {error:#}"
+                            );
                         }
+                        sync_public_dns().await;
                         Err(anyhow!("Failed to apply config: {restart_err}"))
                     }
                 }

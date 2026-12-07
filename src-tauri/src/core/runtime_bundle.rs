@@ -8,11 +8,27 @@ use std::{
 
 const GEO_ASSETS: &[&str] = &[
     "Country.mmdb",
+    "ASN.mmdb",
     "geoip.dat",
     "geosite.dat",
     "geoip.metadb",
     "GeoSite.dat",
 ];
+
+pub(super) fn geo_assets_in(directory: &Path) -> Result<Vec<&'static str>> {
+    let mut assets = Vec::new();
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        let filename = entry.file_name();
+        // On a case-insensitive volume, looking up both spellings would declare the same file twice.
+        if let Some(name) = GEO_ASSETS.iter().find(|name| filename == **name)
+            && entry.file_type()?.is_file()
+        {
+            assets.push(*name);
+        }
+    }
+    Ok(assets)
+}
 
 /// Build the complete runtime declaration consumed by service IPC v2.
 ///
@@ -41,12 +57,12 @@ pub(crate) async fn collect_runtime_bundle(config_file: &Path, core_path: &Path)
         )?;
     }
 
-    for filename in GEO_ASSETS {
+    for filename in geo_assets_in(&config_root)? {
         let source = config_root.join(filename);
-        if source.is_file() && destinations.insert((*filename).to_owned()) {
+        if destinations.insert(filename.to_owned()) {
             assets.push(RuntimeAsset {
                 source: std::fs::canonicalize(source)?.to_string_lossy().into_owned(),
-                destination: (*filename).to_owned(),
+                destination: filename.to_owned(),
             });
         }
     }
@@ -189,6 +205,7 @@ mod tests {
         fs::create_dir_all(root.join("providers")).unwrap();
         fs::write(root.join("providers/local.yaml"), "proxies: []").unwrap();
         fs::write(root.join("Country.mmdb"), "geodata").unwrap();
+        fs::write(root.join("geosite.dat"), "geosite").unwrap();
         let config = root.join("config.yaml");
         fs::write(
             &config,
@@ -205,6 +222,8 @@ mod tests {
                 .any(|asset| asset.destination == "providers/local.yaml")
         );
         assert!(bundle.assets.iter().any(|asset| asset.destination == "Country.mmdb"));
+        assert!(bundle.assets.iter().any(|asset| asset.destination == "geosite.dat"));
+        assert!(!bundle.assets.iter().any(|asset| asset.destination == "GeoSite.dat"));
         assert_eq!(bundle.remote_providers.len(), 1);
         assert_eq!(bundle.remote_providers[0].destination, "providers/remote.yaml");
         let rewritten: Value = serde_yaml_ng::from_str(&bundle.yaml).unwrap();

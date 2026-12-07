@@ -29,6 +29,23 @@ const fn can_fallback_to_sidecar(needs_tun: bool, is_admin: bool) -> bool {
 }
 
 impl CoreManager {
+    pub async fn reapply_network_settings(&self) {
+        let _operation = self.operation_lock.lock().await;
+        if Handle::global().is_exiting() || matches!(*self.get_running_mode(), RunningMode::NotRunning) {
+            return;
+        }
+        sync_public_dns().await;
+        if Config::verge().await.data_arc().enable_system_proxy.unwrap_or(false)
+            && let Err(error) = crate::core::sysopt::Sysopt::global().update_sysproxy().await
+        {
+            logging!(
+                warn,
+                Type::Core,
+                "Failed to reapply system proxy after a network change: {error:#}"
+            );
+        }
+    }
+
     pub async fn start_core(&self) -> Result<()> {
         let _operation = self.operation_lock.lock().await;
         let result = self.start_core_unlocked().await;
@@ -188,6 +205,15 @@ impl CoreManager {
                 verge.apply();
                 let verge_data = Config::verge().await.latest_arc();
                 verge_data.save_file().await?;
+                let mut patch = serde_yaml_ng::Mapping::new();
+                patch.insert(
+                    "tun".into(),
+                    serde_yaml_ng::Mapping::from_iter([("enable".into(), false.into())]).into(),
+                );
+                let runtime = Config::runtime().await;
+                runtime.edit_draft(|draft| draft.patch_config(&patch));
+                runtime.apply();
+                Handle::refresh_verge();
             }
         }
 

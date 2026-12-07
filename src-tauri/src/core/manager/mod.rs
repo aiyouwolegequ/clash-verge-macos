@@ -1,4 +1,5 @@
 mod config;
+mod core_upgrade;
 mod lifecycle;
 mod state;
 

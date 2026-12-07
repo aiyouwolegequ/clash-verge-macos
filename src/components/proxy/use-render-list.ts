@@ -1,10 +1,9 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useMemo, useRef } from 'react'
 
 import { useRuntimeConfig } from '@/hooks/use-clash'
 import { useVerge } from '@/hooks/use-verge'
 import { useAppRefreshers, useProxiesData } from '@/providers/app-data-context'
 import delayManager from '@/services/delay'
-import { debugLog } from '@/utils/debug'
 
 import { filterSort } from './use-filter-sort'
 import {
@@ -124,61 +123,6 @@ export const useRenderList = (
     [width, verge?.proxy_layout_column],
   )
 
-  // 确保代理数据加载
-  useEffect(() => {
-    if (!proxiesData) return
-    const { groups, proxies } = proxiesData
-
-    if (
-      (mode === 'rule' && !groups.length) ||
-      (mode === 'global' && proxies.length < 2)
-    ) {
-      const handle = setTimeout(() => refreshProxy(), 500)
-      return () => clearTimeout(handle)
-    }
-  }, [proxiesData, mode, refreshProxy])
-
-  // 链式代理模式节点自动计算延迟
-  useEffect(() => {
-    if (!isChainMode || !runtimeConfig) return
-
-    const allProxies: IProxyItem[] = Object.values(
-      (runtimeConfig as any).proxies || {},
-    )
-    if (allProxies.length === 0) return
-
-    // 设置组监听器，当有延迟更新时自动刷新
-    const groupListener = () => {
-      debugLog('[ChainMode] 延迟更新，刷新UI')
-      refreshProxy()
-    }
-
-    delayManager.setGroupListener('chain-mode', groupListener)
-
-    const calculateDelays = async () => {
-      try {
-        const timeout = verge?.default_latency_timeout || 10000
-        const proxyNames = allProxies.map((proxy) => proxy.name)
-
-        debugLog(`[ChainMode] 开始计算 ${proxyNames.length} 个节点的延迟`)
-
-        // 使用 delayManager 计算延迟，每个节点计算完成后会自动触发监听器刷新界面
-        delayManager.checkListDelay(proxyNames, 'chain-mode', timeout)
-      } catch (error) {
-        console.error('Failed to calculate delays for chain mode:', error)
-      }
-    }
-
-    // 延迟执行避免阻塞
-    const handle = setTimeout(calculateDelays, 100)
-
-    return () => {
-      clearTimeout(handle)
-      // 清理组监听器
-      delayManager.removeGroupListener('chain-mode', groupListener)
-    }
-  }, [isChainMode, runtimeConfig, verge?.default_latency_timeout, refreshProxy])
-
   const groupCacheRef = useRef<Map<string, GroupCache>>(new Map())
   const prevListRef = useRef<IRenderItem[]>([])
 
@@ -191,7 +135,9 @@ export const useRenderList = (
       // 使用正常的规则模式代理组
       const allGroups = proxiesData.groups.length
         ? proxiesData.groups
-        : [proxiesData.global!]
+        : proxiesData.global
+          ? [proxiesData.global]
+          : []
 
       // 如果选择了特定代理组，只显示该组的节点
       if (selectedGroup) {
@@ -382,7 +328,9 @@ export const useRenderList = (
     const renderGroups =
       useRule && proxiesData.groups.length
         ? proxiesData.groups
-        : [proxiesData.global!]
+        : proxiesData.global
+          ? [proxiesData.global]
+          : []
 
     const cache = groupCacheRef.current
     let anyChanged = false

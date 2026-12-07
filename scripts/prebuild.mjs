@@ -545,7 +545,15 @@ async function resolveServiceBundle() {
     }
   })
 
-  if (!FORCE && files.every(({ targetPath }) => fs.existsSync(targetPath))) {
+  const versionFile = path.join(SERVICE_DIR, '.service-version')
+  const cachedVersion = fs.existsSync(versionFile)
+    ? fs.readFileSync(versionFile, 'utf8').trim()
+    : ''
+  if (
+    !FORCE &&
+    cachedVersion === SERVICE_VERSION &&
+    files.every(({ targetPath }) => fs.existsSync(targetPath))
+  ) {
     log_success('"clash-verge-service-ipc" already exists, skipping download')
     return
   }
@@ -565,6 +573,7 @@ async function resolveServiceBundle() {
   try {
     await downloadFile(downloadURL, tempArchive)
     await extract({ cwd: tempDir, file: tempArchive })
+    await fsp.rm(versionFile, { force: true })
 
     for (const { sourceFile, targetFile, targetPath } of files) {
       const extractedFile = await findExtractedFile(tempDir, sourceFile)
@@ -578,6 +587,7 @@ async function resolveServiceBundle() {
       log_success(`Extracted service file: ${targetFile}`)
     }
 
+    await fsp.writeFile(versionFile, `${SERVICE_VERSION}\n`)
     log_success(`service bundle finished: ${archiveFile}`)
   } finally {
     await fsp.rm(tempDir, { recursive: true, force: true })

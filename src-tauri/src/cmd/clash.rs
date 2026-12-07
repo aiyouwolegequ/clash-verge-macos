@@ -38,8 +38,7 @@ pub async fn patch_clash_config(payload: Mapping) -> CmdResult {
 /// 修改Clash模式
 #[tauri::command]
 pub async fn patch_clash_mode(payload: String) -> CmdResult {
-    feat::change_clash_mode(payload).await;
-    Ok(())
+    feat::change_clash_mode(payload).await.stringify_err()
 }
 
 /// 切换Clash核心
@@ -106,6 +105,20 @@ pub async fn restart_core() -> CmdResult {
         handle::Handle::refresh_clash();
     }
     result
+}
+
+#[tauri::command]
+pub async fn upgrade_mihomo() -> CmdResult<bool> {
+    let changed = CoreManager::global().upgrade_mihomo().await.stringify_err()?;
+    if changed {
+        handle::Handle::refresh_clash();
+    }
+    Ok(changed)
+}
+
+#[tauri::command]
+pub async fn update_geo_data() -> CmdResult {
+    CoreManager::global().update_geo_data().await.stringify_err()
 }
 
 /// 测试URL延迟

@@ -59,9 +59,31 @@ pub fn use_tun(mut config: Mapping, enable: bool) -> Mapping {
         revise!(config, "dns", dns_val);
     }
 
+    if matches!(tun_val.get("mtu"), None | Some(Value::Null)) {
+        revise!(tun_val, "mtu", 1500);
+    }
+
     // 更新TUN配置
     revise!(tun_val, "enable", enable);
     revise!(config, "tun", tun_val);
 
     config
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_mtu_and_preserves_an_explicit_setting() -> anyhow::Result<()> {
+        for (yaml, expected) in [
+            ("tun: {}", 1500),
+            ("tun: { mtu: null }", 1500),
+            ("tun: { mtu: 1280 }", 1280),
+        ] {
+            let config = use_tun(serde_yaml_ng::from_str(yaml)?, true);
+            assert_eq!(config["tun"]["mtu"].as_i64(), Some(expected));
+        }
+        Ok(())
+    }
 }

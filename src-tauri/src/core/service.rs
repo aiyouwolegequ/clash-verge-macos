@@ -1,7 +1,10 @@
 use crate::{
     config::Config,
     core::{
-        logger::Logger, owner_identity::current_owner_credentials, runtime_bundle::collect_runtime_bundle, tray::Tray,
+        logger::Logger,
+        owner_identity::current_owner_credentials,
+        runtime_bundle::{collect_runtime_bundle, geo_assets_in},
+        tray::Tray,
     },
     utils::dirs,
 };
@@ -9,19 +12,19 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use backon::{ConstantBuilder, Retryable as _};
 use clash_verge_logging::{Type, logging};
 use clash_verge_service_ipc::{
-    OwnerSessionProof, ServiceErrorCode, StageRuntimeOutcome, StartClashRequest, WriterConfig,
+    OwnerCredentials, OwnerSessionProof, ProtocolInfo, RuntimeFileOutcome, RuntimeFileRequest, ServiceErrorCode,
+    StageRuntimeOutcome, StartClashRequest, WriterConfig,
 };
 use compact_str::CompactString;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex as ParkingMutex;
 use std::{
-    borrow::Cow,
     env::current_exe,
     future::Future,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, UNIX_EPOCH},
 };
-use tokio::sync::Mutex;
+use tokio::{io::AsyncWriteExt as _, sync::Mutex};
 
 static ACTIVE_SERVICE_SESSION: Lazy<ParkingMutex<Option<ActiveServiceSession>>> = Lazy::new(|| ParkingMutex::new(None));
 const SERVICE_IPC_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -32,6 +35,7 @@ const SERVICE_IPC_LIFECYCLE_TIMEOUT: Duration = Duration::from_secs(35);
 struct ActiveServiceSession {
     proof: OwnerSessionProof,
     supports_runtime_staging: bool,
+    supports_runtime_geo_read: bool,
 }
 
 fn generate_service_session_token() -> Result<String> {
@@ -95,31 +99,31 @@ fn is_macos_temporary_app_path(path: &Path) -> bool {
             .any(|component| component.as_os_str() == "AppTranslocation")
 }
 
-async fn probe_runtime_staging_support() -> bool {
+async fn probe_service_protocol() -> Option<ProtocolInfo> {
     match run_service_ipc(clash_verge_service_ipc::get_version(), SERVICE_IPC_PROBE_TIMEOUT).await {
-        Ok(response) if response.code == 0 => response
-            .data
-            .as_ref()
-            .is_some_and(clash_verge_service_ipc::ProtocolInfo::supports_runtime_staging),
+        Ok(response) if response.code == 0 => response.data,
         Ok(response) => {
             logging!(
                 warn,
                 Type::Service,
-                "service protocol query returned {}: {}; runtime staging is unavailable",
+                "Service protocol query returned {}: {}",
                 response.code,
                 response.message
             );
-            false
+            None
         }
         Err(error) => {
-            logging!(
-                warn,
-                Type::Service,
-                "unable to query service protocol: {error:#}; runtime staging is unavailable"
-            );
-            false
+            logging!(warn, Type::Service, "Unable to query Service protocol: {error:#}");
+            None
         }
     }
+}
+
+fn active_service_supports_runtime_geo_read() -> bool {
+    ACTIVE_SERVICE_SESSION
+        .lock()
+        .as_ref()
+        .is_some_and(|session| session.supports_runtime_geo_read)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,53 +196,47 @@ async fn uninstall_service() -> Result<()> {
 }
 
 async fn install_service() -> Result<()> {
-    logging!(info, Type::Service, "install service");
+    let executable = current_exe()?;
+    let cores = crate::config::IVerge::VALID_CLASH_CORES
+        .iter()
+        .map(|name| clash_verge_service_ipc::management::CoreSource {
+            name: (*name).to_owned(),
+            path: executable.with_file_name(name),
+        })
+        .collect();
+    install_service_cores(cores, false).await
+}
 
-    let binary_path = dirs::service_path()?;
-    let install_path = binary_path.with_file_name("clash-verge-service-install");
-
-    if !install_path.exists() {
-        bail!(format!("installer not found: {install_path:?}"));
-    }
-
-    let install_shell: String = install_path.to_string_lossy().into_owned();
-
-    let gid = tauri_plugin_clash_verge_sysinfo::current_gid();
-    let prompt = escape_osascript_string(&clash_verge_i18n::t!("service.adminInstallPrompt"));
-    let shell_command = format!(
-        "sudo CLASH_VERGE_SERVICE_GID={gid} {}",
-        shell_quote(install_shell.as_str())
+pub(super) async fn stage_approved_core(path: &Path) -> Result<()> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("Missing core name")?;
+    anyhow::ensure!(
+        crate::config::IVerge::VALID_CLASH_CORES.contains(&name),
+        "Invalid core name"
     );
-    let shell_command = escape_osascript_string(shell_command.as_str());
-    let command = format!(r#"do shell script "{shell_command}" with administrator privileges with prompt "{prompt}""#);
-
-    let output = tokio::time::timeout(
-        std::time::Duration::from_secs(60),
-        tokio::process::Command::new("osascript")
-            .args(vec!["-e", &command])
-            .output(),
+    install_service_cores(
+        vec![clash_verge_service_ipc::management::CoreSource {
+            name: name.to_owned(),
+            path: path.to_path_buf(),
+        }],
+        true,
     )
     .await
-    .map_err(|_| {
-        anyhow::anyhow!("osascript 超时：请在系统设置 > 隐私与安全性 > 自动化中允许 Clash Verge 控制 System Events")
-    })??;
+}
 
-    if let Some((code, err)) = check_output_error(&output) {
-        if code == -128 {
-            bail!("用户取消了授权");
-        }
-        logging!(
-            error,
-            Type::Service,
-            "failed to install service code: {}, details: {}",
-            code,
-            err
-        );
-        bail!("failed to install service code: {}, details: {}", code, err);
-    }
-
-    logging!(info, Type::Service, "service binary installed successfully");
-    Ok(())
+async fn install_service_cores(
+    cores: Vec<clash_verge_service_ipc::management::CoreSource>,
+    core_only: bool,
+) -> Result<()> {
+    let installer = dirs::service_path()?.with_file_name("clash-verge-service-install");
+    let gid = tauri_plugin_clash_verge_sysinfo::current_gid();
+    let prompt = clash_verge_i18n::t!("service.adminInstallPrompt").into_owned();
+    tokio::task::spawn_blocking(move || {
+        clash_verge_service_ipc::management::install(&installer, &cores, core_only, Some(gid), &prompt)
+    })
+    .await?
 }
 
 /// 转义 osascript 字符串中的特殊字符，防止命令注入
@@ -253,58 +251,10 @@ fn shell_quote(s: &str) -> std::string::String {
     quoted
 }
 
-fn check_output_error(output: &std::process::Output) -> Option<(i32, Cow<'_, str>)> {
-    if output.status.success() {
-        return None;
-    }
-    let code = output.status.code().unwrap_or(-1);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if !stderr.is_empty() {
-        return Some((code, stderr));
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    if !stdout.is_empty() {
-        return Some((code, stdout));
-    }
-    Some((code, Cow::Borrowed("Unknown error")))
-}
-
 async fn reinstall_service() -> Result<()> {
-    logging!(info, Type::Service, "reinstall service");
-
-    // 先卸载服务
-    if let Err(err) = uninstall_service().await {
-        logging!(warn, Type::Service, "failed to uninstall service: {}", err);
-    }
-
-    // 再安装服务
-    match install_service().await {
-        Ok(_) => Ok(()),
-        Err(err) => {
-            bail!(format!("failed to install service: {err}"))
-        }
-    }
-}
-
-/// 强制重装服务（UI修复按钮）
-/// 与普通 reinstall 不同：先清理残留 IPC socket 文件
-async fn force_reinstall_service() -> Result<()> {
-    logging!(info, Type::Service, "用户请求强制重装服务");
-
-    // 清理可能残留的 IPC socket 文件
-    let ipc_path = Path::new(clash_verge_service_ipc::IPC_PATH);
-    if ipc_path.exists() {
-        if let Err(e) = std::fs::remove_file(ipc_path) {
-            logging!(warn, Type::Service, "清理残留 IPC socket 失败: {}", e);
-        } else {
-            logging!(info, Type::Service, "已清理残留 IPC socket");
-        }
-    }
-
-    reinstall_service().await.map_err(|err| {
-        logging!(error, Type::Service, "强制重装服务失败: {}", err);
-        err
-    })
+    logging!(info, Type::Service, "Reinstalling Service");
+    // The installer prepares and verifies both approved cores before replacing the registration.
+    install_service().await.context("Failed to reinstall Service")
 }
 
 /// 尝试使用服务启动core
@@ -347,6 +297,7 @@ pub(super) async fn start_with_existing_service(config_file: &Path) -> Result<()
             token: proposed_session_token,
         },
         supports_runtime_staging: false,
+        supports_runtime_geo_read: false,
     });
 
     match Logger::global().service_writer_config() {
@@ -358,9 +309,12 @@ pub(super) async fn start_with_existing_service(config_file: &Path) -> Result<()
         Err(error) => logging!(warn, Type::Service, "创建 Service 核心日志配置失败: {error:#}"),
     }
 
-    let supports_runtime_staging = probe_runtime_staging_support().await;
-    if let Some(session) = ACTIVE_SERVICE_SESSION.lock().as_mut() {
-        session.supports_runtime_staging = supports_runtime_staging;
+    if let Some(protocol) = probe_service_protocol().await
+        && let Some(session) = ACTIVE_SERVICE_SESSION.lock().as_mut()
+    {
+        // Revision 6 shares runtime staging and readback with the v2.5.10 service.
+        session.supports_runtime_staging = protocol.supports_runtime_staging() && protocol.supports_runtime_geo_read();
+        session.supports_runtime_geo_read = protocol.supports_runtime_geo_read();
     }
 
     logging!(info, Type::Service, "服务成功启动核心，已建立所有权会话");
@@ -401,7 +355,12 @@ pub(super) async fn get_clash_logs_by_service() -> Result<Vec<CompactString>> {
         bail!(err_msg);
     }
 
-    Ok(response.data.unwrap_or_default())
+    Ok(response
+        .data
+        .unwrap_or_default()
+        .into_iter()
+        .map(CompactString::from)
+        .collect())
 }
 
 /// 通过服务停止core
@@ -468,6 +427,105 @@ pub(super) async fn stage_runtime_by_service(config_file: &Path) -> Result<Stage
         .data
         .map(StageRequest::Answered)
         .context("Clash Verge Service 未返回运行时暂存结果")
+}
+
+pub(super) fn require_runtime_geo_read() -> Result<()> {
+    anyhow::ensure!(
+        active_service_supports_runtime_geo_read(),
+        "更新服务模式下的 GeoData 需要新版 Clash Verge Service，请先修复服务"
+    );
+    Ok(())
+}
+
+/// Copy only declared GeoData files from the authenticated service runtime.
+pub(crate) async fn sync_runtime_geo_by_service() -> Result<()> {
+    if !active_service_supports_runtime_geo_read() {
+        return Ok(());
+    }
+    let credentials = current_owner_credentials()?;
+    let session = active_service_session()?;
+    let app_dir = dirs::app_home_dir()?;
+    let mut result = Ok(());
+    for name in geo_assets_in(&app_dir)? {
+        if let Err(error) = sync_runtime_geo(&credentials, &session, name, &app_dir.join(name)).await {
+            logging!(warn, Type::Service, "Failed to sync {name} from Service: {error:#}");
+            result = Err(error.context(format!("Failed to sync {name} from Service")));
+        }
+    }
+    result
+}
+
+async fn read_runtime_geo_chunk(
+    credentials: &OwnerCredentials,
+    session: &OwnerSessionProof,
+    name: &str,
+    offset: u64,
+) -> Result<RuntimeFileOutcome> {
+    let request = RuntimeFileRequest {
+        destination: name.to_owned(),
+        offset,
+    };
+    let response = run_service_ipc(
+        clash_verge_service_ipc::read_runtime_file(credentials, session, &request),
+        SERVICE_IPC_REQUEST_TIMEOUT,
+    )
+    .await?;
+    anyhow::ensure!(response.code == 0, "{}", response.message);
+    response.data.context("Service returned no GeoData response")
+}
+
+async fn sync_runtime_geo(
+    credentials: &OwnerCredentials,
+    session: &OwnerSessionProof,
+    name: &str,
+    target: &Path,
+) -> Result<()> {
+    let local = match tokio::fs::symlink_metadata(target).await {
+        Ok(metadata) if metadata.is_file() => metadata,
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let RuntimeFileOutcome::Chunk {
+        len,
+        mtime_ns: Some(mtime),
+        ..
+    } = read_runtime_geo_chunk(credentials, session, name, u64::MAX).await?
+    else {
+        return Ok(());
+    };
+    let modified = UNIX_EPOCH + Duration::from_nanos(mtime);
+    if local.modified()? >= modified {
+        return Ok(());
+    }
+    anyhow::ensure!(len > 0 && len <= 128 * 1024 * 1024, "Unexpected GeoData size: {len}");
+
+    let staged = tempfile::NamedTempFile::new_in(target.parent().context("Missing GeoData directory")?)?;
+    let mut file = tokio::fs::File::from_std(staged.reopen()?);
+    let mut offset = 0;
+    while offset < len {
+        let RuntimeFileOutcome::Chunk {
+            hex,
+            len: chunk_len,
+            mtime_ns,
+        } = read_runtime_geo_chunk(credentials, session, name, offset).await?
+        else {
+            bail!("GeoData disappeared while reading it from Service");
+        };
+        let bytes = hex::decode(hex)?;
+        anyhow::ensure!(
+            chunk_len == len && mtime_ns == Some(mtime) && !bytes.is_empty() && bytes.len() as u64 <= len - offset,
+            "GeoData changed while reading it from Service"
+        );
+        file.write_all(&bytes).await?;
+        offset += bytes.len() as u64;
+    }
+    file.flush().await?;
+    staged.as_file().set_modified(modified)?;
+    if tokio::fs::symlink_metadata(target).await?.modified()? == local.modified()? {
+        staged.persist(target)?;
+    }
+    Ok(())
 }
 
 /// 检查服务是否正在运行（供前端 is_service_available 命令使用）
@@ -658,7 +716,7 @@ impl ServiceManager {
             }
             ServiceStatus::ForceReinstallRequired => {
                 logging!(info, Type::Service, "服务需要强制重装，执行强制重装流程");
-                force_reinstall_service().await?;
+                reinstall_service().await?;
                 wait_and_check_service_available(self).await?;
             }
             ServiceStatus::InstallRequired => {

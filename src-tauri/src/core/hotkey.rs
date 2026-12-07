@@ -117,19 +117,19 @@ impl Hotkey {
             }
             HotkeyFunction::ClashModeRule => {
                 AsyncHandler::spawn(async move || {
-                    feat::change_clash_mode("rule".into()).await;
+                    clash_verge_logging::logging_error!(Type::Core, feat::change_clash_mode("rule".into()).await);
                     notify_event(NotificationEvent::ClashModeChanged { mode: "Rule" }).await;
                 });
             }
             HotkeyFunction::ClashModeGlobal => {
                 AsyncHandler::spawn(async move || {
-                    feat::change_clash_mode("global".into()).await;
+                    clash_verge_logging::logging_error!(Type::Core, feat::change_clash_mode("global".into()).await);
                     notify_event(NotificationEvent::ClashModeChanged { mode: "Global" }).await;
                 });
             }
             HotkeyFunction::ClashModeDirect => {
                 AsyncHandler::spawn(async move || {
-                    feat::change_clash_mode("direct".into()).await;
+                    clash_verge_logging::logging_error!(Type::Core, feat::change_clash_mode("direct".into()).await);
                     notify_event(NotificationEvent::ClashModeChanged { mode: "Direct" }).await;
                 });
             }

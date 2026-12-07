@@ -336,6 +336,14 @@ impl CoreConfigValidator {
 
         let app_handle = handle::Handle::app_handle();
         let app_dir = dirs::app_home_dir()?;
+        // Validation uses the app directory, while Service downloads into its private runtime.
+        if let Err(error) = crate::core::service::sync_runtime_geo_by_service().await {
+            logging!(
+                warn,
+                Type::Validate,
+                "Could not sync GeoData before validation: {error:#}"
+            );
+        }
         let app_dir_str = dirs::path_to_str(&app_dir)?;
         logging!(info, Type::Validate, "验证目录: {}", app_dir_str);
 

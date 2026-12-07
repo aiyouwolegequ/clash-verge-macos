@@ -8,7 +8,6 @@ import { Box, Button, ButtonGroup, IconButton, Tooltip } from '@mui/material'
 import { useLockFn } from 'ahooks'
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { closeAllConnections } from 'tauri-plugin-mihomo-api'
 
 import { BasePage, TooltipIcon } from '@/components/base'
 import { ProviderButton } from '@/components/proxy/provider-button'
@@ -17,7 +16,6 @@ import {
   MacAppExcludeViewer,
   type MacAppExcludeViewerRef,
 } from '@/components/setting/mods/mac-app-exclude-viewer'
-import { useVerge } from '@/hooks/use-verge'
 import {
   useAppRefreshers,
   useClashConfigData,
@@ -27,6 +25,7 @@ import {
   patchClashMode,
   updateProxyChainConfigInRuntime,
 } from '@/services/cmds'
+import { showNotice } from '@/services/notice-service'
 import { debugLog } from '@/utils/debug'
 
 const MODES = ['rule', 'global', 'direct'] as const
@@ -60,19 +59,19 @@ const ProxyPage = () => {
   const updateChainConfigData = useCallback((value: string | null) => {
     dispatchChainConfigData(value)
   }, [])
-  const { verge } = useVerge()
 
   const normalizedMode = clashConfig?.mode?.toLowerCase()
   const curMode = isMode(normalizedMode) ? normalizedMode : undefined
   const chainWarning = t('proxies.page.chain.warning')
 
   const onChangeMode = useLockFn(async (mode: Mode) => {
-    // 断开连接
-    if (mode !== curMode && verge?.auto_close_connection) {
-      closeAllConnections()
+    if (mode === curMode) return
+    try {
+      await patchClashMode(mode)
+      refreshClashConfig()
+    } catch (error) {
+      showNotice.error(error)
     }
-    await patchClashMode(mode)
-    refreshClashConfig()
   })
 
   const onToggleChainMode = useLockFn(async () => {

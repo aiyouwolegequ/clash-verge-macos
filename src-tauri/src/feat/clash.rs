@@ -2,14 +2,12 @@ use crate::{
     config::Config,
     core::{CoreManager, handle, tray},
     feat::clean_async,
-    process::AsyncHandler,
     utils::{
         self,
         network::{NetworkManager, ProxyType},
     },
 };
 use clash_verge_logging::{Type, logging};
-use serde_yaml_ng::{Mapping, Value};
 use smartstring::alias::String;
 
 /// Restart the Clash core
@@ -49,55 +47,15 @@ pub async fn restart_app() {
     app_handle.restart();
 }
 
-fn after_change_clash_mode() {
-    AsyncHandler::spawn(move || async {
-        let mihomo = handle::Handle::mihomo().await;
-        match mihomo.get_connections().await {
-            Ok(connections) => {
-                if let Some(connections_array) = connections.connections {
-                    for connection in connections_array {
-                        let _ = mihomo.close_connection(&connection.id).await;
-                    }
-                    drop(mihomo);
-                }
-            }
-            Err(err) => {
-                logging!(error, Type::Core, "Failed to get connections: {err}");
-            }
-        }
-    });
-}
-
-/// Change Clash mode (rule/global/direct/script)
-pub async fn change_clash_mode(mode: String) {
-    let mut mapping = Mapping::new();
-    mapping.insert(Value::from("mode"), Value::from(mode.as_str()));
-    // Convert YAML mapping to JSON Value
-    let json_value = serde_json::json!({
-        "mode": mode
-    });
-    logging!(debug, Type::Core, "change clash mode to {mode}");
-    match handle::Handle::mihomo().await.patch_base_config(&json_value).await {
-        Ok(_) => {
-            // 更新订阅
-            let clash = Config::clash().await;
-            clash.edit_draft(|d| d.patch_config(&mapping));
-            clash.apply();
-
-            // 分离数据获取和异步调用
-            let clash_data = clash.data_arc();
-            if clash_data.save_config().await.is_ok() {
-                handle::Handle::refresh_clash();
-                tray::Tray::global().update_menu_and_icon().await;
-            }
-
-            let is_auto_close_connection = Config::verge().await.data_arc().auto_close_connection.unwrap_or(false);
-            if is_auto_close_connection {
-                after_change_clash_mode();
-            }
-        }
-        Err(err) => logging!(error, Type::Core, "{err}"),
+/// Change Clash mode from the window, tray or a hotkey.
+pub async fn change_clash_mode(mode: String) -> anyhow::Result<()> {
+    {
+        let _patch = super::config::CONFIG_PATCH_LOCK.lock().await;
+        CoreManager::global().set_proxy_mode(&mode).await?;
     }
+    handle::Handle::refresh_clash();
+    tray::Tray::global().update_menu_and_icon().await;
+    Ok(())
 }
 
 /// Test delay to a URL through proxy.

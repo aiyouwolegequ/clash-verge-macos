@@ -71,7 +71,7 @@ reqwest = { version = "0.13.2", features = [
   "form",
 ] }
 regex = "1.12.3"
-sysproxy = { git = "https://github.com/clash-verge-rev/sysproxy-rs", branch = "0.5.4", features = [
+sysproxy = { git = "https://github.com/clash-verge-rev/sysproxy-rs", branch = "main", features = [
   "guard",
 ] }
 network-interface = { version = "2.0.5", features = ["serde"] }
@@ -98,9 +98,13 @@ tauri-plugin-devtools = { version = "2.0.1" }
 tauri-plugin-mihomo = { git = "https://github.com/clash-verge-rev/tauri-plugin-mihomo", branch = "revert" }
 clash_verge_logger = { git = "https://github.com/clash-verge-rev/clash-verge-logger" }
 async-trait = "0.1.89"
-clash_verge_service_ipc = { version = "2.6.1", features = [
+clash_verge_service_ipc = { version = "2.7.7", features = [
   "client",
-], git = "https://github.com/clash-verge-rev/clash-verge-service-ipc", tag = "v2.6.1" }
+], git = "https://github.com/clash-verge-rev/clash-verge-service-ipc", tag = "v2.7.7" }
+flate2 = "1.1"
+hex = "0.4"
+sha2 = "0.11"
+tempfile = "3"
 arc-swap = "1.9.0"
 tokio-rustls = "0.26"
 rustls = { version = "0.23", features = ["ring"] }

@@ -11,11 +11,11 @@ import {
   ListItemButton,
   ListItemText,
 } from '@mui/material'
+import { invoke } from '@tauri-apps/api/core'
 import { useLockFn } from 'ahooks'
 import type { Ref } from 'react'
 import { useImperativeHandle, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { closeAllConnections, upgradeCore } from 'tauri-plugin-mihomo-api'
 
 import { BaseDialog, DialogRef } from '@/components/base'
 import { useClash, useClashInfo } from '@/hooks/use-clash'
@@ -60,7 +60,6 @@ export function ClashCoreViewer({ ref }: { ref?: Ref<DialogRef> }) {
 
     try {
       setChangingCore(core)
-      closeAllConnections()
       const errorMsg = await changeClashCore(core)
 
       if (errorMsg) {
@@ -97,19 +96,21 @@ export function ClashCoreViewer({ ref }: { ref?: Ref<DialogRef> }) {
   const onUpgrade = useLockFn(async () => {
     try {
       setUpgrading(true)
-      await upgradeCore()
+      const upgraded = await invoke<boolean>('upgrade_mihomo')
+      if (upgraded) {
+        mutateVersion()
+        showNotice.success(
+          t('settings.feedback.notifications.clash.versionUpdated'),
+        )
+      } else {
+        showNotice.info(
+          t('settings.feedback.notifications.clash.alreadyLatestVersion'),
+        )
+      }
+    } catch (error) {
+      showNotice.error(error)
+    } finally {
       setUpgrading(false)
-      mutateVersion()
-      showNotice.success(
-        t('settings.feedback.notifications.clash.versionUpdated'),
-      )
-    } catch (err: any) {
-      setUpgrading(false)
-      const errMsg = err?.response?.data?.message ?? String(err)
-      const showMsg = errMsg.includes('already using latest version')
-        ? t('settings.feedback.notifications.clash.alreadyLatestVersion')
-        : errMsg
-      showNotice.info(showMsg)
     }
   })
 
