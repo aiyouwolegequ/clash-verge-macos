@@ -987,6 +987,11 @@ interface IVergeConfig {
 
   // macOS direct connect apps
   mac_exclude_apps?: string[]
+  mac_direct_dns?: {
+    domains: string[]
+    nameserver: string
+    use_for_direct: boolean
+  }
 }
 
 interface IWebDavFile {

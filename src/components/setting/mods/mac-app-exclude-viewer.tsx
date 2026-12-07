@@ -17,7 +17,8 @@ import { createPortal } from 'react-dom'
 
 import { BaseDialog } from '@/components/base'
 import { useVerge } from '@/hooks/use-verge'
-import { getMacosApps, refreshMacExcludeApps } from '@/services/cmds'
+import { getMacosApps } from '@/services/cmds'
+import { showNotice } from '@/services/notice-service'
 
 export interface MacAppExcludeViewerRef {
   open: () => void
@@ -27,25 +28,27 @@ export const MacAppExcludeViewer = forwardRef<MacAppExcludeViewerRef>(
   (_, ref) => {
     const [open, setOpen] = useState(false)
     const [search, setSearch] = useState('')
-    const [apps, setApps] = useState<
-      {
-        name: string
-        path: string
-        bundle_id?: string
-        executable_names: string[]
-      }[]
-    >([])
+    const [apps, setApps] = useState<Awaited<ReturnType<typeof getMacosApps>>>(
+      [],
+    )
+    const [hasScanned, setHasScanned] = useState(false)
     const [selectedApps, setSelectedApps] = useState<string[]>([])
     const [refreshing, setRefreshing] = useState(false)
-    const { verge, patchVerge, mutateVerge } = useVerge()
+    const [saving, setSaving] = useState(false)
+    const [dnsDomains, setDnsDomains] = useState('')
+    const [dnsNameserver, setDnsNameserver] = useState('')
+    const [useForDirect, setUseForDirect] = useState(false)
+    const { verge, patchVerge } = useVerge()
     const excludeApps = verge?.mac_exclude_apps || []
 
     useImperativeHandle(ref, () => ({
       open: async () => {
         setOpen(true)
         setSelectedApps(excludeApps)
-        const appList = await getMacosApps()
-        setApps(appList)
+        setDnsDomains(verge?.mac_direct_dns?.domains.join('\n') ?? '')
+        setDnsNameserver(verge?.mac_direct_dns?.nameserver ?? '')
+        setUseForDirect(verge?.mac_direct_dns?.use_for_direct ?? false)
+        await onRefresh()
       },
     }))
 
@@ -60,6 +63,11 @@ export const MacAppExcludeViewer = forwardRef<MacAppExcludeViewerRef>(
         app.name.toLowerCase().includes(search.toLowerCase()) ||
         app.path.toLowerCase().includes(search.toLowerCase()),
     )
+
+    const unlistedSelections =
+      hasScanned && !refreshing
+        ? selectedApps.filter((path) => !apps.some((app) => app.path === path))
+        : []
 
     const isAllSelected =
       filteredApps.length > 0 &&
@@ -87,6 +95,9 @@ export const MacAppExcludeViewer = forwardRef<MacAppExcludeViewerRef>(
       try {
         const appList = await getMacosApps()
         setApps(appList)
+        setHasScanned(true)
+      } catch (error) {
+        showNotice.error(error)
       } finally {
         setRefreshing(false)
       }
@@ -95,21 +106,29 @@ export const MacAppExcludeViewer = forwardRef<MacAppExcludeViewerRef>(
     return createPortal(
       <BaseDialog
         open={open}
-        onClose={() => setOpen(false)}
+        onClose={() => {
+          if (!saving) setOpen(false)
+        }}
         title="macOS 直连应用"
         okBtn="确定"
+        loading={saving}
         onOk={async () => {
-          mutateVerge(
-            (prev) =>
-              ({
-                ...prev,
-                mac_exclude_apps: selectedApps,
-              }) as IVergeConfig,
-            false,
-          )
-          await patchVerge({ mac_exclude_apps: selectedApps })
-          setOpen(false)
-          await refreshMacExcludeApps()
+          setSaving(true)
+          try {
+            await patchVerge({
+              mac_exclude_apps: selectedApps,
+              mac_direct_dns: {
+                domains: dnsDomains.split(/\s+/).filter(Boolean),
+                nameserver: dnsNameserver.trim(),
+                use_for_direct: useForDirect,
+              },
+            })
+            setOpen(false)
+          } catch (error) {
+            showNotice.error(error)
+          } finally {
+            setSaving(false)
+          }
         }}
         disableCancel
         contentSx={{
@@ -180,6 +199,17 @@ export const MacAppExcludeViewer = forwardRef<MacAppExcludeViewerRef>(
             pt: 0,
           }}
         >
+          {unlistedSelections.map((path) => (
+            <ListItem key={path} disablePadding>
+              <ListItemButton dense onClick={() => onToggle(path)}>
+                <ListItemText
+                  primary="未在扫描列表中 · 点击移除"
+                  secondary={path}
+                  sx={{ wordBreak: 'break-all' }}
+                />
+              </ListItemButton>
+            </ListItem>
+          ))}
           {filteredApps.map((app) => {
             const labelId = `checkbox-list-label-${app.path}`
             return (
@@ -209,6 +239,47 @@ export const MacAppExcludeViewer = forwardRef<MacAppExcludeViewerRef>(
             )
           })}
         </List>
+        <Box
+          sx={{
+            p: 2,
+            borderTop: 1,
+            borderColor: 'divider',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 1,
+          }}
+        >
+          <TextField
+            label="直连 DNS 域名"
+            helperText="每行一个完整域名。所有 App 对这些域名的查询均使用下方 DNS。"
+            size="small"
+            multiline
+            minRows={2}
+            maxRows={3}
+            value={dnsDomains}
+            onChange={(e) => setDnsDomains(e.target.value)}
+            disabled={saving}
+          />
+          <TextField
+            label="直连 DNS 服务器"
+            helperText="填写 DNS 服务器 IP，可附端口。"
+            size="small"
+            value={dnsNameserver}
+            onChange={(e) => setDnsNameserver(e.target.value)}
+            disabled={saving}
+          />
+          <FormControlLabel
+            control={
+              <Checkbox
+                size="small"
+                checked={useForDirect}
+                onChange={(_, checked) => setUseForDirect(checked)}
+                disabled={saving}
+              />
+            }
+            label="为所选 App 的直连出口使用此 DNS（也适用于其他 DIRECT 连接）"
+          />
+        </Box>
       </BaseDialog>,
       document.body,
     )

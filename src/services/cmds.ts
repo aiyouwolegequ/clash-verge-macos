@@ -20,7 +20,6 @@ export async function getMacosApps() {
       name: string
       path: string
       bundle_id?: string
-      executable_names: string[]
     }[]
   >('get_macos_apps')
 }

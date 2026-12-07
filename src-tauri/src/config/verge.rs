@@ -9,6 +9,14 @@ use log::LevelFilter;
 use serde::{Deserialize, Serialize};
 use smartstring::alias::String;
 
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct MacDirectDns {
+    pub domains: Vec<String>,
+    pub nameserver: String,
+    pub use_for_direct: bool,
+}
+
 /// ### `verge.yaml` schema
 #[derive(Default, Debug, Clone, Deserialize, Serialize)]
 pub struct IVerge {
@@ -79,9 +87,8 @@ pub struct IVerge {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mac_exclude_apps: Option<Vec<String>>,
 
-    /// precomputed mac exclude app executables
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub mac_exclude_app_executables: Option<Vec<String>>,
+    pub mac_direct_dns: Option<MacDirectDns>,
 
     /// sysproxy tray icon
     pub sysproxy_tray_icon: Option<bool>,
@@ -400,7 +407,7 @@ impl IVerge {
             enable_auto_launch: Some(false),
             enable_silent_start: Some(false),
             mac_exclude_apps: Some(vec![]),
-            mac_exclude_app_executables: Some(vec![]),
+            mac_direct_dns: None,
             enable_hover_jump_navigator: Some(true),
             hover_jump_navigator_delay: Some(280),
             enable_system_proxy: Some(false),
@@ -486,6 +493,7 @@ impl IVerge {
         patch!(enable_auto_launch);
         patch!(enable_silent_start);
         patch!(mac_exclude_apps);
+        patch!(mac_direct_dns);
         patch!(enable_hover_jump_navigator);
         patch!(hover_jump_navigator_delay);
         patch!(verge_redir_port);

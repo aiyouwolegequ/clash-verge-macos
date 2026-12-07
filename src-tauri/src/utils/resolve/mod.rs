@@ -14,9 +14,7 @@ use crate::{
         tray::Tray,
     },
     feat,
-    module::{
-        auto_backup::AutoBackupManager, lightweight::auto_lightweight_boot, mac_exclude_apps::MacExcludeAppsManager,
-    },
+    module::{auto_backup::AutoBackupManager, lightweight::auto_lightweight_boot},
     process::AsyncHandler,
     utils::{init, server, window_manager::WindowManager},
 };
@@ -74,7 +72,6 @@ pub fn resolve_setup_async() {
             init_silent_updater(),
         );
 
-        init_mac_exclude_apps();
         Handle::refresh_clash();
         refresh_tray_menu().await;
         resolve_done();
@@ -128,10 +125,6 @@ pub(super) async fn init_auto_lightweight_boot() {
 
 pub(super) async fn init_auto_backup() {
     logging_error!(Type::Setup, AutoBackupManager::global().init().await);
-}
-
-pub(super) fn init_mac_exclude_apps() {
-    MacExcludeAppsManager::global().init();
 }
 
 async fn init_silent_updater() {

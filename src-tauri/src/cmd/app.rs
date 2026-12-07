@@ -1,6 +1,6 @@
 use super::CmdResult;
-use crate::core::autostart;
-use crate::module::mac_exclude_apps::{MacAppInfo, MacExcludeAppsManager, get_installed_macos_apps};
+use crate::core::{CoreManager, autostart};
+use crate::module::mac_exclude_apps::{MacAppInfo, get_installed_macos_apps};
 use crate::{cmd::StringifyErr as _, feat, utils::dirs};
 use smartstring::alias::String;
 use tauri::{AppHandle, Manager as _};
@@ -93,16 +93,15 @@ pub fn get_app_dir() -> CmdResult<String> {
 
 #[tauri::command]
 pub async fn get_macos_apps() -> CmdResult<Vec<MacAppInfo>> {
-    Ok(get_installed_macos_apps())
-}
-
-/// Refresh macOS exclude apps executables
-#[tauri::command]
-pub async fn refresh_mac_exclude_apps() -> CmdResult<()> {
-    MacExcludeAppsManager::global()
-        .refresh_and_apply()
+    tokio::task::spawn_blocking(get_installed_macos_apps)
         .await
         .stringify_err()
+}
+
+/// Reapply the current macOS direct app rules.
+#[tauri::command]
+pub async fn refresh_mac_exclude_apps() -> CmdResult<()> {
+    CoreManager::global().update_config_checked().await.stringify_err()
 }
 
 /// 获取当前自启动状态

@@ -121,6 +121,9 @@ fn determine_update_flags(patch: &IVerge) -> UpdateFlags {
     if tun_mode.is_some() {
         update_flags.insert(UpdateFlags::CLASH_CONFIG | UpdateFlags::GROUP_SYS_TRAY);
     }
+    if patch.mac_exclude_apps.is_some() || patch.mac_direct_dns.is_some() {
+        update_flags.insert(UpdateFlags::CLASH_CONFIG);
+    }
     if enable_global_hotkey.is_some() || home_cards.is_some() {
         update_flags.insert(UpdateFlags::VERGE_CONFIG);
     }

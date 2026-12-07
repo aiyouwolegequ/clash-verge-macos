@@ -1,5 +1,6 @@
 mod chain;
 pub mod field;
+mod mac_direct_dns;
 mod merge;
 mod script;
 pub mod seq;
@@ -583,79 +584,38 @@ fn deduplicate_rules(mut config: Mapping) -> Mapping {
     config
 }
 
-fn push_rule_once(rules: &mut Vec<Value>, seen: &mut HashSet<std::string::String>, rule: std::string::String) {
-    if seen.insert(rule.clone()) {
-        rules.push(Value::String(rule));
-    }
-}
-
-async fn apply_mac_direct_app_rules(mut config: Mapping) -> Mapping {
-    let apps = Config::verge()
-        .await
-        .latest_arc()
-        .mac_exclude_apps
-        .clone()
-        .unwrap_or_default();
-
-    if apps.is_empty() {
-        return config;
-    }
-
-    let existing_rules = config
-        .get("rules")
-        .and_then(Value::as_sequence)
-        .cloned()
-        .unwrap_or_default();
-    let mut seen = existing_rules
-        .iter()
-        .filter_map(Value::as_str)
-        .map(ToOwned::to_owned)
-        .collect::<HashSet<_>>();
-    let mut direct_rules = Vec::<Value>::new();
-
-    for app_path in apps {
-        if app_path.contains(',') {
-            logging!(
-                warn,
-                Type::Core,
-                "Skip macOS direct app with comma in path: {}",
-                app_path
-            );
-            continue;
-        }
-
-        let app_bundle = Path::new(app_path.as_str());
-        if app_bundle.extension().and_then(|ext| ext.to_str()) != Some("app") {
-            continue;
-        }
-
-        let executable_glob = app_bundle.join("Contents/MacOS/*");
-        push_rule_once(
-            &mut direct_rules,
-            &mut seen,
-            format!("PROCESS-PATH-WILDCARD,{},DIRECT", executable_glob.to_string_lossy()),
-        );
-
-        for executable in crate::module::mac_exclude_apps::collect_bundle_executables(app_bundle) {
-            if executable.contains(',') {
-                continue;
-            }
-            push_rule_once(
-                &mut direct_rules,
-                &mut seen,
-                format!("PROCESS-NAME,{},DIRECT", executable),
-            );
+fn apply_mac_direct_app_rules(config: &mut Mapping, apps: &[String]) -> bool {
+    let mut direct_rules = Vec::new();
+    let mut seen = HashSet::new();
+    for app in apps {
+        if let Some(pattern) = crate::module::mac_exclude_apps::bundle_process_pattern(Path::new(app.as_str()))
+            && seen.insert(pattern.clone())
+        {
+            direct_rules.push(Value::String(format!("PROCESS-PATH-REGEX,{pattern},DIRECT")));
         }
     }
-
     if direct_rules.is_empty() {
-        return config;
+        return false;
     }
 
-    direct_rules.extend(existing_rules);
-    config.insert("rules".into(), Value::Sequence(direct_rules));
-    config.insert("find-process-mode".into(), Value::String("always".into()));
-    config
+    if let Some(Value::Sequence(rules)) = config.remove("rules") {
+        // Move any identical rule to the head so a preceding catch-all cannot shadow it.
+        direct_rules.extend(rules.into_iter().filter(|rule| {
+            rule.as_str()
+                .and_then(|rule| rule.strip_prefix("PROCESS-PATH-REGEX,"))
+                .and_then(|rule| rule.strip_suffix(",DIRECT"))
+                .is_none_or(|pattern| !seen.contains(pattern))
+        }));
+    }
+    config.insert("rules".into(), direct_rules.into());
+    if config
+        .get("find-process-mode")
+        .and_then(Value::as_str)
+        .is_none_or(|mode| mode == "off")
+    {
+        config.insert("find-process-mode".into(), "strict".into());
+    }
+    true
 }
 
 async fn apply_dns_settings(mut config: Mapping, enable_dns_settings: bool) -> Mapping {
@@ -746,7 +706,9 @@ pub async fn enhance() -> Result<(Mapping, HashSet<String>, HashMap<String, Resu
 
     config = deduplicate_rules(config);
 
-    config = apply_mac_direct_app_rules(config).await;
+    let verge = Config::verge().await.latest_arc();
+    let direct_apps = verge.mac_exclude_apps.as_deref().unwrap_or_default();
+    let has_direct_apps = apply_mac_direct_app_rules(&mut config, direct_apps);
 
     config = use_tun(config, enable_tun);
 
@@ -754,6 +716,9 @@ pub async fn enhance() -> Result<(Mapping, HashSet<String>, HashMap<String, Resu
 
     // dns settings
     config = apply_dns_settings(config, enable_dns_settings).await;
+    if let Some(preferences) = &verge.mac_direct_dns {
+        mac_direct_dns::apply_mac_direct_dns(&mut config, preferences, has_direct_apps)?;
+    }
 
     let mut exists_keys_set = HashSet::new();
     exists_keys_set.extend(exists_keys);
@@ -765,6 +730,40 @@ pub async fn enhance() -> Result<(Mapping, HashSet<String>, HashMap<String, Resu
 #[cfg(test)]
 mod tests {
     use super::{cleanup_proxy_groups, deduplicate_rules, upgrade_known_delay_test_urls};
+
+    #[test]
+    fn applies_direct_app_rules_once_and_only_for_live_bundles() -> anyhow::Result<()> {
+        use super::{Value, apply_mac_direct_app_rules};
+
+        let directory = tempfile::tempdir()?;
+        let bundle = directory.path().join("Direct.app");
+        std::fs::create_dir_all(bundle.join("Contents"))?;
+        std::fs::write(bundle.join("Contents/Info.plist"), "")?;
+        let mut config = serde_yaml_ng::from_str::<serde_yaml_ng::Mapping>("rules: ['MATCH,PROXY']")?;
+        let missing = directory
+            .path()
+            .join("Missing.app")
+            .to_string_lossy()
+            .into_owned()
+            .into();
+        let original = config.clone();
+        assert!(!apply_mac_direct_app_rules(&mut config, &[missing]));
+        assert_eq!(config, original);
+
+        let app = smartstring::alias::String::from(bundle.to_string_lossy().as_ref());
+        assert!(apply_mac_direct_app_rules(&mut config, &[app.clone(), app.clone()]));
+        assert!(apply_mac_direct_app_rules(&mut config, &[app]));
+        let rules = config["rules"].as_sequence().expect("generated rules");
+        assert_eq!(rules.len(), 2);
+        assert!(
+            rules[0]
+                .as_str()
+                .is_some_and(|rule| rule.starts_with("PROCESS-PATH-REGEX,"))
+        );
+        assert_eq!(rules[1], Value::from("MATCH,PROXY"));
+        assert_eq!(config["find-process-mode"], Value::from("strict"));
+        Ok(())
+    }
 
     #[test]
     fn upgrades_known_http_delay_urls_without_changing_custom_urls() {
